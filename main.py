@@ -922,9 +922,11 @@ def admin_dashboard(request: Request, db: Session = Depends(get_db)):
         .order_by(ApiKeyRequest.created_at.asc())
         .all()
     )
+    keys = db.query(ApiKey).order_by(ApiKey.created_at.desc()).all()
     return templates.TemplateResponse(request, "admin_dashboard.html", {
         "username": username,
         "requests": reqs,
+        "keys": keys,
     })
 
 
@@ -964,5 +966,17 @@ def admin_ui_reject_key_request(
         req.moderator_notes = notes
         req.reviewed_by = username
         req.reviewed_at = utcnow()
+        db.commit()
+    return RedirectResponse("/admin", status_code=303)
+
+
+@app.post("/admin/ui/keys/{key_id}/revoke", tags=["admin-ui"])
+def admin_ui_revoke_key(request: Request, key_id: int, db: Session = Depends(get_db)):
+    username = get_current_admin_username(request)
+    if not username:
+        return RedirectResponse("/admin/login", status_code=303)
+    key = db.query(ApiKey).filter_by(id=key_id).first()
+    if key:
+        key.is_active = False
         db.commit()
     return RedirectResponse("/admin", status_code=303)

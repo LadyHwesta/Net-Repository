@@ -18,6 +18,8 @@
     cursor: pointer;
     font-size: 0.85rem;
   }
+  h2.section-title { font-size: 1.05rem; margin: 2rem 0 1rem; }
+  h2.section-title:first-of-type { margin-top: 0; }
   .request-card {
     background: var(--surface);
     border: 1px solid var(--border);
@@ -39,7 +41,7 @@
     font-size: 0.85rem;
     min-width: 14rem;
   }
-  .btn-approve, .btn-reject {
+  .btn-approve, .btn-reject, .btn-revoke {
     padding: 0.4rem 0.9rem;
     border: none;
     border-radius: 6px;
@@ -48,17 +50,22 @@
     cursor: pointer;
   }
   .btn-approve { background: var(--accent-2); color: #08312c; }
-  .btn-reject { background: var(--warn); color: #3a1c00; }
+  .btn-reject, .btn-revoke { background: var(--warn); color: #3a1c00; }
+  .keys-table td, .keys-table th { font-size: 0.85rem; }
+  .keys-table form { margin: 0; }
+  .pill-active { background: color-mix(in srgb, var(--accent-2) 20%, transparent); color: var(--accent-2); }
+  .pill-revoked { background: color-mix(in srgb, var(--muted) 20%, transparent); color: var(--muted); }
 </style>
 {% endblock %}
 {% block content %}
 <div class="admin-bar">
-  <h2 style="margin:0;">Pending Key Requests — logged in as {{ username }}</h2>
+  <h2 style="margin:0;">Admin Dashboard — logged in as {{ username }}</h2>
   <form method="post" action="/admin/logout">
     <button type="submit">Log out</button>
   </form>
 </div>
 
+<h2 class="section-title">Pending Key Requests</h2>
 {% if requests %}
   {% for req in requests %}
   <div class="request-card">
@@ -85,6 +92,46 @@
 {% else %}
 <div class="empty-state">
   <p>No pending key requests right now.</p>
+</div>
+{% endif %}
+
+<h2 class="section-title">API Keys</h2>
+{% if keys %}
+<table class="keys-table">
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Contact</th>
+      <th>Instance URL</th>
+      <th>Status</th>
+      <th>Created</th>
+      <th>Last used</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for key in keys %}
+    <tr>
+      <td>{{ key.name }}</td>
+      <td>{{ key.contact_callsign or "—" }}</td>
+      <td>{{ key.instance_url or "—" }}</td>
+      <td><span class="pill {{ 'pill-active' if key.is_active else 'pill-revoked' }}">{{ "active" if key.is_active else "revoked" }}</span></td>
+      <td>{{ key.created_at.strftime("%Y-%m-%d") }}</td>
+      <td>{{ key.last_used_at.strftime("%Y-%m-%d %H:%M UTC") if key.last_used_at else "never" }}</td>
+      <td>
+        {% if key.is_active %}
+        <form method="post" action="/admin/ui/keys/{{ key.id }}/revoke" onsubmit="return confirm('Revoke this key? Instances using it will stop being able to submit nets.');">
+          <button type="submit" class="btn-revoke">Revoke</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="empty-state">
+  <p>No API keys have been issued yet.</p>
 </div>
 {% endif %}
 {% endblock %}

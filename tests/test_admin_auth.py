@@ -1,6 +1,7 @@
 """Tests for the session-based admin login UI (separate from ADMIN_TOKEN)."""
 
-from models import ApiKeyRequest
+from models import ApiKeyRequest, ApiKey
+from main import sha256
 from tests.conftest import login_as_admin, ADMIN_USERNAME, ADMIN_PASSWORD
 
 
@@ -78,3 +79,39 @@ def test_ui_approve_requires_login(client, db):
 
     db.refresh(req)
     assert req.status == "pending"
+
+
+def make_api_key(db, name="Dashboard Test Key"):
+    key = ApiKey(name=name, key_hash=sha256(f"nr_{name}"), is_active=True)
+    db.add(key)
+    db.commit()
+    db.refresh(key)
+    return key
+
+
+def test_dashboard_lists_keys(client, db, admin_user):
+    make_api_key(db)
+    login_as_admin(client)
+    r = client.get("/admin")
+    assert r.status_code == 200
+    assert "Dashboard Test Key" in r.text
+
+
+def test_ui_revoke_sets_inactive(client, db, admin_user):
+    key = make_api_key(db)
+    login_as_admin(client)
+    r = client.post(f"/admin/ui/keys/{key.id}/revoke", follow_redirects=False)
+    assert r.status_code == 303
+
+    db.refresh(key)
+    assert key.is_active is False
+
+
+def test_ui_revoke_requires_login(client, db):
+    key = make_api_key(db)
+    r = client.post(f"/admin/ui/keys/{key.id}/revoke", follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/admin/login"
+
+    db.refresh(key)
+    assert key.is_active is True
