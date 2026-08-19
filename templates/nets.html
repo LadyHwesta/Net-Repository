@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Directory — Net Repository{% endblock %}
+{% block content %}
+<h2>Net Directory</h2>
+
+<form class="filters" method="get" action="/nets">
+  <input type="text" name="q" placeholder="Search name, description, region" value="{{ q or '' }}">
+  <select name="net_type">
+    <option value="">Any type</option>
+    <option value="ham" {% if net_type == "ham" %}selected{% endif %}>Ham</option>
+    <option value="gmrs" {% if net_type == "gmrs" %}selected{% endif %}>GMRS</option>
+  </select>
+  <input type="text" name="state" placeholder="State" value="{{ state or '' }}" style="width:5rem;">
+  <input type="text" name="band" placeholder="Band" value="{{ band or '' }}" style="width:5rem;">
+  <button type="submit">Search</button>
+</form>
+
+{% if nets %}
+<table>
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Type</th>
+      <th>Frequency</th>
+      <th>Mode</th>
+      <th>Region</th>
+      <th>Schedule</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for net in nets %}
+    <tr>
+      <td>
+        {% if net.website %}<a href="{{ net.website }}">{{ net.name }}</a>{% else %}{{ net.name }}{% endif %}
+      </td>
+      <td>{{ net.net_type|upper }}{% if net.is_ares %} · ARES{% endif %}</td>
+      <td>{{ net.frequency or "—" }}</td>
+      <td>{{ net.mode or "—" }}</td>
+      <td>{{ [net.region, net.state] | select | join(", ") or "—" }}</td>
+      <td>
+        {% for s in net.schedules %}
+          {{ ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"][s.day_of_week] }} {{ s.start_time }} {{ s.timezone }}{% if not loop.last %}<br>{% endif %}
+        {% else %}
+          —
+        {% endfor %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty-state">
+  No nets have been published to this directory yet — it's brand new. Check
+  back soon, or if you run a trusted instance (like Ham Net Tracker) with a
+  Net Repository API key, see the <a href="/docs">API docs</a> for how to
+  submit one.
+</p>
+{% endif %}
+{% endblock %}

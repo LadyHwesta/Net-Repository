@@ -34,6 +34,7 @@ from typing import Optional, List
 from fastapi import Depends, FastAPI, HTTPException, Header, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -59,6 +60,8 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 if os.path.isdir("static"):
     app.mount("/static", StaticFiles(directory="static"), name="static")
 
+templates = Jinja2Templates(directory="templates")
+
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")  # set in .env — required to use admin endpoints
 
 
@@ -68,6 +71,12 @@ ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")  # set in .env — required to use ad
 
 def utcnow():
     return datetime.now(timezone.utc)
+
+
+def wants_html(request: Request) -> bool:
+    """True when the client's Accept header prefers HTML over JSON (i.e. a browser)."""
+    accept = request.headers.get("accept", "")
+    return "text/html" in accept and "application/json" not in accept.split(",")[0]
 
 
 def sha256(value: str) -> str:
@@ -247,7 +256,9 @@ def startup_event():
 # ---------------------------------------------------------------------------
 
 @app.get("/", tags=["public"])
-def root():
+def root(request: Request):
+    if wants_html(request):
+        return templates.TemplateResponse(request, "index.html", {})
     return {
         "service": "Net Repository",
         "description": "A central directory of amateur radio and GMRS nets.",
@@ -290,6 +301,14 @@ def list_nets(
         query = query.filter(Net.is_ares == is_ares)
 
     nets = query.order_by(Net.name).offset(skip).limit(limit).all()
+    if wants_html(request):
+        return templates.TemplateResponse(request, "nets.html", {
+            "nets": nets,
+            "q": q,
+            "net_type": net_type,
+            "state": state,
+            "band": band,
+        })
     return [NetOut.model_validate(n) for n in nets]
 
 
