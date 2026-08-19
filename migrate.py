@@ -20,7 +20,10 @@ Rules:
 
 import os
 import sys
+from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
+
+load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://netrepo:changeme@localhost/netrepo")
 

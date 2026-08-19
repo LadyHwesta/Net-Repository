@@ -3,9 +3,12 @@ Database initialization for Net Repository.
 """
 
 import os
+from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from models import Base
+
+load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://netrepo:changeme@localhost/netrepo")
 
