@@ -1,0 +1,306 @@
+# Net Repository
+
+A central, community-maintained directory of amateur radio and GMRS nets.  
+Companion project to [Ham Net Tracker](https://github.com/LadyHwesta/ham-net-tracker).
+
+![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)
+
+---
+
+## What It Is
+
+Net Repository is a lightweight FastAPI service that maintains a curated public
+database of amateur radio and GMRS nets — their frequencies, schedules, modes,
+and geographic coverage. It provides a public read API that any tool (including
+Ham Net Tracker) can query to discover known nets, and a submission API that
+allows trusted instances to contribute net listings for moderation.
+
+This is the missing piece from Ham Net Tracker's
+[issue #8](https://github.com/LadyHwesta/ham-net-tracker/issues/8): a
+community-run, API-accessible net directory that other tools can publish to
+and consume.
+
+---
+
+## Features
+
+- **Public directory** — browse and search published nets with no login required
+- **Submission API** — Ham Net Tracker (or any trusted tool) can submit nets
+  via a long-lived API key; submissions enter a moderation queue before publish
+- **Admin moderation** — approve, reject, or edit submissions; retire stale entries
+- **Duplicate prevention** — submissions from the same source instance + net ID
+  are detected and skipped automatically
+- **API key management** — admins create/revoke `nr_`-prefixed keys for
+  submitters; keys are stored as SHA-256 hashes, shown raw only at creation
+- **Same tech stack as Ham Net Tracker** — FastAPI + SQLAlchemy + PostgreSQL,
+  same deployment patterns (systemd + Apache), so operators of both projects
+  share familiar tooling
+
+---
+
+## Tech Stack
+
+- **Backend**: Python 3.11+, FastAPI, SQLAlchemy (sync), PostgreSQL
+- **Auth**: Admin Bearer token (env var); submitter API keys (SHA-256 hashed)
+- **Deployment**: systemd + Apache reverse proxy + Let's Encrypt
+
+---
+
+## Installation
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/LadyHwesta/Net-Repository.git
+cd Net-Repository
+```
+
+### 2. Create a virtual environment and install dependencies
+
+```bash
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 3. Create the database
+
+```bash
+sudo -u postgres psql
+```
+
+```sql
+CREATE USER netrepo WITH PASSWORD 'yourpassword';
+CREATE DATABASE netrepo OWNER netrepo;
+\q
+```
+
+### 4. Configure the environment
+
+```bash
+cp .env.example .env
+nano .env
+```
+
+Set `DATABASE_URL`, `ADMIN_TOKEN`, and optionally `PORT` and `APP_BASE_URL`.
+
+### 5. Initialize the schema
+
+```bash
+python3 -c "from database import init_db; init_db()"
+```
+
+### 6. Run the application
+
+**Development:**
+```bash
+uvicorn main:app --host 127.0.0.1 --port 8001 --reload
+```
+
+**Production:** see [Deployment](#deployment) below.
+
+---
+
+## Database Migrations
+
+Fresh installs create the full schema automatically via `init_db()`.
+
+For existing installs, run migrations manually or let `deploy.sh` handle it:
+
+```bash
+python3 migrate.py
+```
+
+`migrate.py` is the single source of truth for schema changes. Every statement
+is idempotent and safe to re-run. When adding a column to `models.py`, add the
+corresponding `ALTER TABLE … ADD COLUMN IF NOT EXISTS` to `MIGRATIONS` in
+`migrate.py`.
+
+---
+
+## API Reference
+
+Interactive docs are available at `/docs` (Swagger UI) when the service is running.
+
+### Public Endpoints (no authentication)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/` | Health check / service info |
+| `GET` | `/nets` | List/search published nets |
+| `GET` | `/nets/{id}` | Get a single net by ID |
+| `GET` | `/directory` | Alias for `GET /nets` |
+
+**Query parameters for `GET /nets`:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `q` | string | Full-text search on name, description, region |
+| `net_type` | `ham` \| `gmrs` | Filter by type |
+| `state` | string | Filter by US state |
+| `band` | string | Filter by band (e.g. `2m`, `70cm`) |
+| `mode` | string | Filter by mode (e.g. `FM`, `DMR`) |
+| `is_ares` | bool | Filter ARES/ACES nets |
+| `skip` | int | Pagination offset (default 0) |
+| `limit` | int | Page size, 1–200 (default 50) |
+
+### Submission Endpoint (API key required)
+
+```
+POST /nets/submit
+Authorization: Bearer nr_<your-key>
+Content-Type: application/json
+```
+
+**Request body:**
+
+```json
+{
+  "name": "Monday Night Net",
+  "net_type": "ham",
+  "frequency": "146.520 MHz",
+  "band": "2m",
+  "mode": "FM",
+  "ctcss_tone": "100.0",
+  "description": "Weekly check-in net for the valley.",
+  "region": "Snohomish County",
+  "state": "WA",
+  "country": "US",
+  "website": "https://example.club",
+  "contact_callsign": "W7XYZ",
+  "is_ares": false,
+  "submitted_by_callsign": "W7XYZ",
+  "source_net_id": 12,
+  "schedules": [
+    { "day_of_week": 0, "start_time": "19:30", "timezone": "America/Los_Angeles" }
+  ]
+}
+```
+
+`source_net_id` is the net's ID in the submitting system (used for deduplication).
+Returns `202 Accepted` with a `submission_id` for tracking.
+
+### Admin Endpoints
+
+All admin endpoints require `Authorization: Bearer <ADMIN_TOKEN>`.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/admin/submissions` | List submissions (`?status=pending`) |
+| `GET` | `/admin/submissions/{id}` | Get a single submission |
+| `POST` | `/admin/submissions/{id}/approve` | Approve → publish net |
+| `POST` | `/admin/submissions/{id}/reject` | Reject submission |
+| `PATCH` | `/admin/nets/{id}` | Edit a published net |
+| `DELETE` | `/admin/nets/{id}` | Retire a net (soft-delete) |
+| `GET` | `/admin/keys` | List API keys |
+| `POST` | `/admin/keys` | Create a new API key |
+| `DELETE` | `/admin/keys/{id}` | Revoke an API key |
+
+---
+
+## Ham Net Tracker Integration
+
+Net Repository is designed to work alongside Ham Net Tracker. The integration
+has two directions:
+
+**Ham Net Tracker → Net Repository (publish):**  
+When a net owner checks "List in Public Net Directory" in Ham Net Tracker, the
+app can optionally submit that net to Net Repository via `POST /nets/submit`.
+This requires a Net Repository API key configured in Ham Net Tracker's `.env`.
+
+**Net Repository → Ham Net Tracker (discover):**  
+When creating a new net, Ham Net Tracker can query `GET /nets` to let the
+operator find and import an existing listing rather than typing everything from
+scratch.
+
+Both integration hooks are tracked in
+[Ham Net Tracker issue #8](https://github.com/LadyHwesta/ham-net-tracker/issues/8).
+
+---
+
+## Deployment
+
+### systemd service
+
+Create `/etc/systemd/system/netrepo.service`:
+
+```ini
+[Unit]
+Description=Net Repository
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=netrepo
+WorkingDirectory=/opt/net-repository
+EnvironmentFile=/opt/net-repository/.env
+ExecStart=/opt/net-repository/venv/bin/uvicorn main:app --host 127.0.0.1 --port ${PORT}
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=netrepo
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable netrepo
+sudo systemctl start netrepo
+```
+
+### Apache reverse proxy
+
+See `apache/net-repository.example.conf` for a ready-to-use vhost with HTTPS.
+
+```bash
+sudo cp apache/net-repository.example.conf /etc/apache2/sites-available/net-repository.conf
+# Edit ServerName, then:
+sudo a2enmod proxy proxy_http headers rewrite
+sudo a2ensite net-repository
+sudo systemctl reload apache2
+sudo certbot --apache -d nets.example.com
+```
+
+### Deploying updates
+
+```bash
+sudo -u netrepo bash deploy.sh
+```
+
+`deploy.sh` pulls the latest code, installs dependencies, runs migrations, and
+restarts the systemd service.
+
+---
+
+## Running Tests
+
+Tests run against an in-memory SQLite database — no PostgreSQL required.
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests/
+```
+
+---
+
+## Contributing
+
+Pull requests are welcome. For major changes please open an issue first.
+
+1. Fork the repository
+2. Create a feature branch (`git checkout -b feature/my-feature`)
+3. Commit your changes
+4. Open a pull request
+
+---
+
+## License
+
+GNU General Public License v3.0 — see [LICENSE](LICENSE) for the full text.
+
+## 73
+
+Built for the ham radio community as a companion to Ham Net Tracker.
