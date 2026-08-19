@@ -32,6 +32,12 @@ and consume.
   are detected and skipped automatically
 - **API key management** — admins create/revoke `nr_`-prefixed keys for
   submitters; keys are stored as SHA-256 hashes, shown raw only at creation
+- **Self-service key requests** — prospective submitters request a key via
+  `POST /keys/request`, an admin approves it through a browser dashboard, and
+  the requester automatically retrieves the issued key by polling — no manual
+  key-copying required
+- **Admin accounts** — named username/password logins (bcrypt-hashed) protect
+  the browser admin UI, separate from the `ADMIN_TOKEN` used by the JSON API
 - **Same tech stack as Ham Net Tracker** — FastAPI + SQLAlchemy + PostgreSQL,
   same deployment patterns (systemd + Apache), so operators of both projects
   share familiar tooling
@@ -41,7 +47,9 @@ and consume.
 ## Tech Stack
 
 - **Backend**: Python 3.11+, FastAPI, SQLAlchemy (sync), PostgreSQL
-- **Auth**: Admin Bearer token (env var); submitter API keys (SHA-256 hashed)
+- **Auth**: Admin Bearer token for the JSON API (env var); session-cookie
+  login (bcrypt-hashed passwords) for the browser admin UI; submitter API
+  keys (SHA-256 hashed)
 - **Deployment**: systemd + Apache reverse proxy + Let's Encrypt
 
 ---
@@ -82,7 +90,9 @@ cp .env.example .env
 nano .env
 ```
 
-Set `DATABASE_URL`, `ADMIN_TOKEN`, and optionally `PORT` and `APP_BASE_URL`.
+Set `DATABASE_URL`, `ADMIN_TOKEN`, `SESSION_SECRET_KEY`, and optionally `PORT`
+and `APP_BASE_URL`. Keep `SESSION_COOKIE_SECURE=true` in production (behind
+TLS); set it to `false` only for local HTTP development.
 
 ### 5. Initialize the schema
 
@@ -90,7 +100,15 @@ Set `DATABASE_URL`, `ADMIN_TOKEN`, and optionally `PORT` and `APP_BASE_URL`.
 python3 -c "from database import init_db; init_db()"
 ```
 
-### 6. Run the application
+### 6. Create your first admin account
+
+```bash
+python3 create_admin.py --username YOUR_CALLSIGN
+```
+
+See [Admin Accounts](#admin-accounts) below.
+
+### 7. Run the application
 
 **Development:**
 ```bash
@@ -115,6 +133,32 @@ python3 migrate.py
 is idempotent and safe to re-run. When adding a column to `models.py`, add the
 corresponding `ALTER TABLE … ADD COLUMN IF NOT EXISTS` to `MIGRATIONS` in
 `migrate.py`.
+
+New tables (like `admin_users` or `api_key_requests`) don't need a migration
+entry — `init_db()` creates any missing table automatically on startup.
+
+---
+
+## Admin Accounts
+
+The browser admin UI at `/admin` is protected by named username/password
+accounts (separate from the `ADMIN_TOKEN` used by the JSON `/admin/*` API,
+which keeps working unchanged for scripts and the Swagger UI).
+
+Create or reset an account:
+
+```bash
+python3 create_admin.py --username YOUR_CALLSIGN
+```
+
+You'll be prompted for a password (not echoed). Running it again for an
+existing username updates that account's password — this is also how you
+reset a forgotten password.
+
+Log in at `/admin/login`. Sessions last 12 hours and are signed with
+`SESSION_SECRET_KEY` — keep that value private and stable across restarts
+(if unset, a random key is generated at startup, which logs everyone out on
+every restart).
 
 ---
 
@@ -180,9 +224,41 @@ Content-Type: application/json
 `source_net_id` is the net's ID in the submitting system (used for deduplication).
 Returns `202 Accepted` with a `submission_id` for tracking.
 
-### Admin Endpoints
+### API Key Requests (no authentication to request)
 
-All admin endpoints require `Authorization: Bearer <ADMIN_TOKEN>`.
+Instead of an admin manually creating a key via `POST /admin/keys`, a
+prospective submitter can request one and retrieve it automatically once
+approved:
+
+```
+POST /keys/request
+Content-Type: application/json
+
+{
+  "name": "My Ham Net Tracker Instance",
+  "contact_callsign": "W7XYZ",
+  "instance_url": "https://mytracker.example.com",
+  "request_notes": "Would like to publish nets from our club."
+}
+```
+
+Returns `201` with a `claim_token` — shown once, store it. Poll for status
+(and, once approved, the issued key) with:
+
+```
+GET /keys/request/status
+Authorization: Bearer <claim_token>
+```
+
+Response `status` is one of `pending`, `rejected`, or `claimed`. The first
+poll after an admin approves the request transitions it to `claimed` and
+includes the raw `api_key` (`nr_...`) in that one response only — subsequent
+polls report `claimed` with no key. If the key is lost in transit, submit a
+new request.
+
+### Admin Endpoints — JSON API
+
+All admin JSON endpoints require `Authorization: Bearer <ADMIN_TOKEN>`.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -193,8 +269,26 @@ All admin endpoints require `Authorization: Bearer <ADMIN_TOKEN>`.
 | `PATCH` | `/admin/nets/{id}` | Edit a published net |
 | `DELETE` | `/admin/nets/{id}` | Retire a net (soft-delete) |
 | `GET` | `/admin/keys` | List API keys |
-| `POST` | `/admin/keys` | Create a new API key |
+| `POST` | `/admin/keys` | Create a new API key directly |
 | `DELETE` | `/admin/keys/{id}` | Revoke an API key |
+| `GET` | `/admin/key-requests` | List key requests (`?status=pending`) |
+| `GET` | `/admin/key-requests/{id}` | Get a single key request |
+| `POST` | `/admin/key-requests/{id}/approve` | Approve a key request |
+| `POST` | `/admin/key-requests/{id}/reject` | Reject a key request |
+
+### Admin Endpoints — Browser UI
+
+Session-cookie login, separate from `ADMIN_TOKEN` — see
+[Admin Accounts](#admin-accounts).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/admin/login` | Login form |
+| `POST` | `/admin/login` | Authenticate |
+| `POST` | `/admin/logout` | Clear session |
+| `GET` | `/admin` | Pending key-request dashboard |
+| `POST` | `/admin/ui/key-requests/{id}/approve` | Approve (from dashboard) |
+| `POST` | `/admin/ui/key-requests/{id}/reject` | Reject (from dashboard) |
 
 ---
 

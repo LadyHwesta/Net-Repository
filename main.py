@@ -8,11 +8,13 @@ Endpoints:
     GET  /nets                     Search / list published nets
     GET  /nets/{id}                Get a single published net
     GET  /directory                Public directory (same as GET /nets, HTML-friendly alias)
+    POST /keys/request             Request an API key (enters admin review queue)
+    GET  /keys/request/status      Poll a key request; returns the key once approved
 
   Submitter (API key required, prefix 'nr_'):
     POST /nets/submit              Submit a net for moderation
 
-  Admin (ADMIN_TOKEN env var):
+  Admin — JSON API (ADMIN_TOKEN env var):
     GET  /admin/submissions        List submissions (filterable by status)
     GET  /admin/submissions/{id}   Get a single submission
     POST /admin/submissions/{id}/approve  Approve → publish the net
@@ -20,8 +22,20 @@ Endpoints:
     GET  /admin/keys               List API keys
     POST /admin/keys               Create a new API key
     DELETE /admin/keys/{id}        Revoke an API key
+    GET  /admin/key-requests       List key requests (filterable by status)
+    GET  /admin/key-requests/{id}  Get a single key request
+    POST /admin/key-requests/{id}/approve  Approve a key request
+    POST /admin/key-requests/{id}/reject   Reject a key request
     PATCH /admin/nets/{id}         Edit a published net directly
     DELETE /admin/nets/{id}        Retire (soft-delete) a net
+
+  Admin — browser UI (session login, separate from ADMIN_TOKEN):
+    GET  /admin/login              Login form
+    POST /admin/login              Authenticate, sets session cookie
+    POST /admin/logout             Clear session
+    GET  /admin                    Key-request review dashboard
+    POST /admin/ui/key-requests/{id}/approve  Approve (from dashboard)
+    POST /admin/ui/key-requests/{id}/reject   Reject (from dashboard)
 """
 
 import hashlib
@@ -31,8 +45,9 @@ import secrets
 from datetime import datetime, timezone
 from typing import Optional, List
 
-from fastapi import Depends, FastAPI, HTTPException, Header, Query, Request
-from fastapi.responses import JSONResponse
+import bcrypt
+from fastapi import Depends, FastAPI, Form, HTTPException, Header, Query, Request
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -40,9 +55,10 @@ from sqlalchemy.orm import Session
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
+from starlette.middleware.sessions import SessionMiddleware
 
 from database import get_db, init_db
-from models import Net, NetSchedule, ApiKey, Submission, SystemSetting
+from models import Net, NetSchedule, ApiKey, Submission, SystemSetting, AdminUser, ApiKeyRequest
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -62,7 +78,24 @@ if os.path.isdir("static"):
 
 templates = Jinja2Templates(directory="templates")
 
-ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")  # set in .env — required to use admin endpoints
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")  # set in .env — required to use admin JSON endpoints
+
+SESSION_SECRET_KEY = os.getenv("SESSION_SECRET_KEY", "")
+SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "true").lower() != "false"
+
+if not SESSION_SECRET_KEY:
+    # Falls back to an ephemeral key so the app still boots and the admin
+    # login UI still works — every session is just invalidated on restart.
+    # Set SESSION_SECRET_KEY in .env to avoid that.
+    SESSION_SECRET_KEY = secrets.token_hex(32)
+
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=SESSION_SECRET_KEY,
+    same_site="lax",
+    https_only=SESSION_COOKIE_SECURE,
+    max_age=60 * 60 * 12,  # 12 hours
+)
 
 
 # ---------------------------------------------------------------------------
@@ -104,6 +137,39 @@ def resolve_api_key(authorization: str, db: Session) -> ApiKey:
     api_key.last_used_at = utcnow()
     db.commit()
     return api_key
+
+
+def hash_password(raw: str) -> str:
+    return bcrypt.hashpw(raw.encode(), bcrypt.gensalt()).decode()
+
+
+def verify_password(raw: str, hashed: str) -> bool:
+    return bcrypt.checkpw(raw.encode(), hashed.encode())
+
+
+def get_current_admin_username(request: Request) -> Optional[str]:
+    """Returns the logged-in admin's username from the session cookie, or None."""
+    return request.session.get("admin_username")
+
+
+def issue_api_key(db: Session, name: str, contact_callsign: Optional[str], instance_url: Optional[str]) -> tuple[ApiKey, str]:
+    """
+    Creates a new API key. Returns (ApiKey row, raw token) — the raw token is
+    never stored, only its SHA-256 hash, and must be shown to the caller
+    exactly once.
+    """
+    raw = "nr_" + secrets.token_hex(32)
+    key = ApiKey(
+        name=name,
+        key_hash=sha256(raw),
+        contact_callsign=contact_callsign,
+        instance_url=instance_url,
+        is_active=True,
+    )
+    db.add(key)
+    db.commit()
+    db.refresh(key)
+    return key, raw
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +306,44 @@ class KeyCreated(BaseModel):
     name: str
     api_key: str   # raw token — shown once only
     message: str
+
+
+class KeyRequestIn(BaseModel):
+    name: str = Field(..., max_length=100)
+    contact_callsign: Optional[str] = Field(default=None, max_length=12)
+    instance_url: Optional[str] = Field(default=None, max_length=500)
+    request_notes: Optional[str] = Field(default=None, max_length=1000)
+
+
+class KeyRequestCreated(BaseModel):
+    request_id: int
+    claim_token: str   # raw ticket — shown once only
+    message: str
+
+
+class KeyRequestOut(BaseModel):
+    id: int
+    name: str
+    contact_callsign: Optional[str]
+    instance_url: Optional[str]
+    request_notes: Optional[str]
+    requester_ip: Optional[str]
+    status: str
+    moderator_notes: Optional[str]
+    reviewed_by: Optional[str]
+    reviewed_at: Optional[datetime]
+    claimed_at: Optional[datetime]
+    api_key_id: Optional[int]
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class ClaimStatusOut(BaseModel):
+    status: str
+    message: str
+    api_key: Optional[str] = None
+    notes: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -395,6 +499,100 @@ def submit_net(
     return SubmitResponse(
         submission_id=submission.id,
         message="Submission received and queued for moderation.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# API key requests (public request + claim-ticket polling)
+# ---------------------------------------------------------------------------
+
+@app.post("/keys/request", response_model=KeyRequestCreated, status_code=201, tags=["key-requests"])
+@limiter.limit("5/hour")
+def request_key(request: Request, body: KeyRequestIn, db: Session = Depends(get_db)):
+    """
+    Request an API key. Enters a pending queue for admin review.
+
+    Returns a claim token ONCE — store it securely. Poll GET /keys/request/status
+    with it (as a Bearer token) to check status and, once approved, retrieve the
+    issued API key.
+    """
+    raw_ticket = "nrc_" + secrets.token_hex(32)
+    req = ApiKeyRequest(
+        name=body.name,
+        contact_callsign=body.contact_callsign,
+        instance_url=body.instance_url,
+        request_notes=body.request_notes,
+        requester_ip=get_remote_address(request),
+        claim_token_hash=sha256(raw_ticket),
+        status="pending",
+    )
+    db.add(req)
+    db.commit()
+    db.refresh(req)
+    return KeyRequestCreated(
+        request_id=req.id,
+        claim_token=raw_ticket,
+        message="Store this claim token securely — it will not be shown again. "
+                "Poll GET /keys/request/status with it to check on your request.",
+    )
+
+
+@app.get("/keys/request/status", response_model=ClaimStatusOut, tags=["key-requests"])
+@limiter.limit("20/minute")
+def key_request_status(
+    request: Request,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db),
+):
+    """
+    Poll the status of a key request using its claim token (Authorization: Bearer).
+
+    Once approved, this endpoint issues the actual API key and returns it
+    exactly once — the next poll will report 'claimed' with no key.
+    """
+    token = authorization.removeprefix("Bearer ").strip()
+    req = db.query(ApiKeyRequest).filter_by(claim_token_hash=sha256(token)).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Unknown or expired claim ticket.")
+
+    if req.status == "pending":
+        return ClaimStatusOut(status="pending", message="Your request is awaiting admin review.")
+
+    if req.status == "rejected":
+        return ClaimStatusOut(status="rejected", message="Your request was rejected.", notes=req.moderator_notes)
+
+    if req.status == "claimed":
+        return ClaimStatusOut(
+            status="claimed",
+            message="This key was already issued and shown once. If it was lost, submit a new request.",
+        )
+
+    # status == "approved": atomically claim it, racing safely against concurrent pollers
+    claimed = (
+        db.query(ApiKeyRequest)
+        .filter(
+            ApiKeyRequest.id == req.id,
+            ApiKeyRequest.status == "approved",
+            ApiKeyRequest.claimed_at.is_(None),
+        )
+        .update({"status": "claimed", "claimed_at": utcnow()}, synchronize_session=False)
+    )
+    db.commit()
+    if claimed == 0:
+        # Lost the race to another poller — re-fetch and report current state, no key.
+        db.refresh(req)
+        return ClaimStatusOut(
+            status="claimed",
+            message="This key was already issued and shown once. If it was lost, submit a new request.",
+        )
+
+    key, raw = issue_api_key(db, req.name, req.contact_callsign, req.instance_url)
+    req.api_key_id = key.id
+    db.commit()
+    return ClaimStatusOut(
+        status="claimed",
+        api_key=raw,
+        message="Store this key securely — it will not be shown again.",
     )
 
 
@@ -571,17 +769,7 @@ def admin_create_key(
     Create a new API key.  The raw token is returned ONCE — store it securely.
     Token format: nr_<32 random hex bytes>
     """
-    raw = "nr_" + secrets.token_hex(32)
-    key = ApiKey(
-        name=body.name,
-        key_hash=sha256(raw),
-        contact_callsign=body.contact_callsign,
-        instance_url=body.instance_url,
-        is_active=True,
-    )
-    db.add(key)
-    db.commit()
-    db.refresh(key)
+    key, raw = issue_api_key(db, body.name, body.contact_callsign, body.instance_url)
     return KeyCreated(
         id=key.id,
         name=key.name,
@@ -603,3 +791,178 @@ def admin_revoke_key(
     key.is_active = False
     db.commit()
     return {"message": f"Key '{key.name}' (id={key_id}) revoked."}
+
+
+# ---------------------------------------------------------------------------
+# Admin — API key requests (JSON API, ADMIN_TOKEN)
+# ---------------------------------------------------------------------------
+
+@app.get("/admin/key-requests", response_model=List[KeyRequestOut], tags=["admin"])
+def admin_list_key_requests(
+    status: Optional[str] = Query(default="pending",
+                                   pattern=r"^(pending|approved|rejected|claimed)$"),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: None = Depends(require_admin),
+):
+    """List API key requests, defaulting to pending ones."""
+    query = db.query(ApiKeyRequest)
+    if status:
+        query = query.filter(ApiKeyRequest.status == status)
+    reqs = query.order_by(ApiKeyRequest.created_at.desc()).offset(skip).limit(limit).all()
+    return [KeyRequestOut.model_validate(r) for r in reqs]
+
+
+@app.get("/admin/key-requests/{request_id}", response_model=KeyRequestOut, tags=["admin"])
+def admin_get_key_request(
+    request_id: int,
+    db: Session = Depends(get_db),
+    _: None = Depends(require_admin),
+):
+    req = db.query(ApiKeyRequest).filter_by(id=request_id).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Key request not found.")
+    return KeyRequestOut.model_validate(req)
+
+
+@app.post("/admin/key-requests/{request_id}/approve", tags=["admin"])
+def admin_approve_key_request(
+    request_id: int,
+    action: ReviewAction,
+    db: Session = Depends(get_db),
+    _: None = Depends(require_admin),
+):
+    """
+    Approve a pending key request. Does NOT issue the API key — the key is
+    generated lazily when the requester polls GET /keys/request/status.
+    """
+    req = db.query(ApiKeyRequest).filter_by(id=request_id).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Key request not found.")
+    if req.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Key request is already '{req.status}'.")
+
+    req.status = "approved"
+    req.moderator_notes = action.notes
+    req.reviewed_by = action.reviewer
+    req.reviewed_at = utcnow()
+    db.commit()
+    return {"message": f"Key request '{req.name}' (id={req.id}) approved."}
+
+
+@app.post("/admin/key-requests/{request_id}/reject", tags=["admin"])
+def admin_reject_key_request(
+    request_id: int,
+    action: ReviewAction,
+    db: Session = Depends(get_db),
+    _: None = Depends(require_admin),
+):
+    """Reject a pending key request."""
+    req = db.query(ApiKeyRequest).filter_by(id=request_id).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Key request not found.")
+    if req.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Key request is already '{req.status}'.")
+
+    req.status = "rejected"
+    req.moderator_notes = action.notes
+    req.reviewed_by = action.reviewer
+    req.reviewed_at = utcnow()
+    db.commit()
+    return {"message": f"Key request '{req.name}' (id={req.id}) rejected."}
+
+
+# ---------------------------------------------------------------------------
+# Admin — browser UI (session login, separate from ADMIN_TOKEN)
+# ---------------------------------------------------------------------------
+
+@app.get("/admin/login", tags=["admin-ui"])
+def admin_login_form(request: Request):
+    if get_current_admin_username(request):
+        return RedirectResponse("/admin", status_code=303)
+    return templates.TemplateResponse(request, "admin_login.html", {"error": None})
+
+
+@app.post("/admin/login", tags=["admin-ui"])
+@limiter.limit("10/minute")
+def admin_login_submit(
+    request: Request,
+    username: str = Form(...),
+    password: str = Form(...),
+    db: Session = Depends(get_db),
+):
+    user = db.query(AdminUser).filter_by(username=username, is_active=True).first()
+    if not user or not verify_password(password, user.password_hash):
+        return templates.TemplateResponse(
+            request, "admin_login.html",
+            {"error": "Invalid username or password."},
+            status_code=401,
+        )
+    user.last_login_at = utcnow()
+    db.commit()
+    request.session["admin_username"] = user.username
+    return RedirectResponse("/admin", status_code=303)
+
+
+@app.post("/admin/logout", tags=["admin-ui"])
+def admin_logout(request: Request):
+    request.session.clear()
+    return RedirectResponse("/admin/login", status_code=303)
+
+
+@app.get("/admin", tags=["admin-ui"])
+def admin_dashboard(request: Request, db: Session = Depends(get_db)):
+    username = get_current_admin_username(request)
+    if not username:
+        return RedirectResponse("/admin/login", status_code=303)
+    reqs = (
+        db.query(ApiKeyRequest)
+        .filter_by(status="pending")
+        .order_by(ApiKeyRequest.created_at.asc())
+        .all()
+    )
+    return templates.TemplateResponse(request, "admin_dashboard.html", {
+        "username": username,
+        "requests": reqs,
+    })
+
+
+@app.post("/admin/ui/key-requests/{request_id}/approve", tags=["admin-ui"])
+def admin_ui_approve_key_request(
+    request: Request,
+    request_id: int,
+    notes: Optional[str] = Form(default=None),
+    db: Session = Depends(get_db),
+):
+    username = get_current_admin_username(request)
+    if not username:
+        return RedirectResponse("/admin/login", status_code=303)
+    req = db.query(ApiKeyRequest).filter_by(id=request_id).first()
+    if req and req.status == "pending":
+        req.status = "approved"
+        req.moderator_notes = notes
+        req.reviewed_by = username
+        req.reviewed_at = utcnow()
+        db.commit()
+    return RedirectResponse("/admin", status_code=303)
+
+
+@app.post("/admin/ui/key-requests/{request_id}/reject", tags=["admin-ui"])
+def admin_ui_reject_key_request(
+    request: Request,
+    request_id: int,
+    notes: Optional[str] = Form(default=None),
+    db: Session = Depends(get_db),
+):
+    username = get_current_admin_username(request)
+    if not username:
+        return RedirectResponse("/admin/login", status_code=303)
+    req = db.query(ApiKeyRequest).filter_by(id=request_id).first()
+    if req and req.status == "pending":
+        req.status = "rejected"
+        req.moderator_notes = notes
+        req.reviewed_by = username
+        req.reviewed_at = utcnow()
+        db.commit()
+    return RedirectResponse("/admin", status_code=303)

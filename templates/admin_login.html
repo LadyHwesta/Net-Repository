@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Admin Login — Net Repository{% endblock %}
+{% block extra_head %}
+<style>
+  .login-box {
+    max-width: 320px;
+    margin: 2rem auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.5rem;
+  }
+  .login-box h2 { margin-top: 0; font-size: 1.1rem; }
+  .login-box form { display: flex; flex-direction: column; gap: 0.75rem; }
+  .login-box input {
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 0.9rem;
+  }
+  .login-box button {
+    padding: 0.55rem;
+    border: none;
+    border-radius: 6px;
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .login-box button:hover { filter: brightness(1.08); }
+  .login-error {
+    background: color-mix(in srgb, var(--warn) 15%, transparent);
+    color: var(--warn);
+    border-radius: 6px;
+    padding: 0.5rem 0.7rem;
+    font-size: 0.85rem;
+  }
+</style>
+{% endblock %}
+{% block content %}
+<div class="login-box">
+  <h2>Admin Login</h2>
+  {% if error %}<div class="login-error">{{ error }}</div>{% endif %}
+  <form method="post" action="/admin/login">
+    <input type="text" name="username" placeholder="Username" autocomplete="username" required autofocus>
+    <input type="password" name="password" placeholder="Password" autocomplete="current-password" required>
+    <button type="submit">Log in</button>
+  </form>
+</div>
+{% endblock %}

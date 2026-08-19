@@ -6,3 +6,6 @@ python-dotenv
 pydantic[email]
 slowapi
 jinja2
+bcrypt
+itsdangerous
+python-multipart

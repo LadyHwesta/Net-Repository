@@ -139,6 +139,55 @@ class Submission(Base):
         return f"<Submission id={self.id} status={self.status}>"
 
 
+class AdminUser(Base):
+    """A human admin account for the browser-facing admin UI (session login)."""
+    __tablename__ = "admin_users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(50), nullable=False, unique=True, index=True)
+    password_hash = Column(String(100), nullable=False)   # bcrypt hash
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_login_at = Column(DateTime(timezone=True), nullable=True)
+
+    def __repr__(self):
+        return f"<AdminUser username={self.username} active={self.is_active}>"
+
+
+class ApiKeyRequest(Base):
+    """
+    A prospective submitter's request for an API key. Reviewed by an admin;
+    once approved, the raw key is generated and handed back exactly once via
+    the claim-poll endpoint — it does not exist until that moment.
+    """
+    __tablename__ = "api_key_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(100), nullable=False)                     # requested key label
+    contact_callsign = Column(String(12), nullable=True)
+    instance_url = Column(String(500), nullable=True)
+    request_notes = Column(Text, nullable=True)                    # requester's justification
+    requester_ip = Column(String(45), nullable=True)                # audit only
+
+    claim_token_hash = Column(String(64), nullable=False, unique=True)  # SHA-256 of the raw ticket
+
+    # 'pending' | 'approved' | 'rejected' | 'claimed'
+    status = Column(String(20), nullable=False, default="pending", index=True)
+    moderator_notes = Column(Text, nullable=True)
+    reviewed_by = Column(String(50), nullable=True)
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    claimed_at = Column(DateTime(timezone=True), nullable=True)
+
+    api_key_id = Column(Integer, ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True)
+
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    api_key = relationship("ApiKey")
+
+    def __repr__(self):
+        return f"<ApiKeyRequest id={self.id} status={self.status}>"
+
+
 class SystemSetting(Base):
     """Key-value store for site-wide configuration (branding, feature flags, etc.)."""
     __tablename__ = "system_settings"

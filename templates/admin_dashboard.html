@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}Admin — Net Repository{% endblock %}
+{% block extra_head %}
+<style>
+  .admin-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 1.5rem;
+  }
+  .admin-bar form { margin: 0; }
+  .admin-bar button {
+    padding: 0.4rem 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--fg);
+    cursor: pointer;
+    font-size: 0.85rem;
+  }
+  .request-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1rem 1.1rem;
+    margin-bottom: 1rem;
+  }
+  .request-card h3 { margin: 0 0 0.35rem; font-size: 1.05rem; }
+  .request-meta { color: var(--muted); font-size: 0.85rem; margin-bottom: 0.5rem; }
+  .request-notes { font-size: 0.9rem; margin-bottom: 0.75rem; }
+  .request-actions { display: flex; gap: 0.5rem; align-items: flex-start; flex-wrap: wrap; }
+  .request-actions form { display: flex; gap: 0.5rem; align-items: center; }
+  .request-actions input[type=text] {
+    padding: 0.4rem 0.6rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 0.85rem;
+    min-width: 14rem;
+  }
+  .btn-approve, .btn-reject {
+    padding: 0.4rem 0.9rem;
+    border: none;
+    border-radius: 6px;
+    font-weight: 600;
+    font-size: 0.85rem;
+    cursor: pointer;
+  }
+  .btn-approve { background: var(--accent-2); color: #08312c; }
+  .btn-reject { background: var(--warn); color: #3a1c00; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="admin-bar">
+  <h2 style="margin:0;">Pending Key Requests — logged in as {{ username }}</h2>
+  <form method="post" action="/admin/logout">
+    <button type="submit">Log out</button>
+  </form>
+</div>
+
+{% if requests %}
+  {% for req in requests %}
+  <div class="request-card">
+    <h3>{{ req.name }}</h3>
+    <div class="request-meta">
+      {% if req.contact_callsign %}{{ req.contact_callsign }} · {% endif %}
+      {% if req.instance_url %}{{ req.instance_url }} · {% endif %}
+      requested {{ req.created_at.strftime("%Y-%m-%d %H:%M UTC") }}
+      {% if req.requester_ip %} · from {{ req.requester_ip }}{% endif %}
+    </div>
+    {% if req.request_notes %}<div class="request-notes">{{ req.request_notes }}</div>{% endif %}
+    <div class="request-actions">
+      <form method="post" action="/admin/ui/key-requests/{{ req.id }}/approve">
+        <input type="text" name="notes" placeholder="Notes (optional)">
+        <button type="submit" class="btn-approve">Approve</button>
+      </form>
+      <form method="post" action="/admin/ui/key-requests/{{ req.id }}/reject">
+        <input type="text" name="notes" placeholder="Reason (optional)">
+        <button type="submit" class="btn-reject">Reject</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+{% else %}
+<div class="empty-state">
+  <p>No pending key requests right now.</p>
+</div>
+{% endif %}
+{% endblock %}
