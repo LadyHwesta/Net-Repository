@@ -1,12 +1,34 @@
 {% extends "base.html" %}
 {% block title %}Net Repository{% endblock %}
+{% block extra_head %}
+<style>
+  .hero { padding: 1rem 0 2rem; }
+  .hero p.lead { font-size: 1.05rem; max-width: 40em; }
+  .hero .actions { display: flex; gap: 0.75rem; margin-top: 1.25rem; flex-wrap: wrap; }
+  .btn {
+    display: inline-block;
+    padding: 0.6rem 1.1rem;
+    border-radius: 8px;
+    text-decoration: none;
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:hover { filter: brightness(1.08); }
+  .btn-secondary { background: var(--surface); color: var(--fg); border: 1px solid var(--border); }
+  .btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
+</style>
+{% endblock %}
 {% block content %}
-<p>
-  This service maintains a public directory of amateur radio and GMRS nets —
-  their frequencies, schedules, modes, and coverage area.
-</p>
-<ul>
-  <li><a href="/nets">Browse the directory</a></li>
-  <li><a href="/docs">API documentation</a> for programmatic access</li>
-</ul>
+<div class="hero">
+  <p class="lead">
+    This service maintains a public directory of amateur radio and GMRS nets —
+    their frequencies, schedules, modes, and coverage area — so operators and
+    tools like Ham Net Tracker can find and publish nets in one shared place.
+  </p>
+  <div class="actions">
+    <a class="btn btn-primary" href="/nets">Browse the directory</a>
+    <a class="btn btn-secondary" href="/docs">API docs</a>
+  </div>
+</div>
 {% endblock %}

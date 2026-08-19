@@ -4,21 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Net Repository{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
+  <meta name="theme-color" content="#2b6cb0">
   <style>
     :root {
       --bg: #f7f7f5;
+      --surface: #ffffff;
       --fg: #1a1a1a;
       --muted: #6b6b6b;
       --border: #ddd;
       --accent: #2b6cb0;
+      --accent-2: #38b2ac;
+      --warn: #dd6b20;
+      --readout-bg: #0e1a14;
+      --readout-fg: #4ade80;
     }
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: #14161a;
+        --surface: #1c1f24;
         --fg: #e6e6e6;
         --muted: #9a9a9a;
-        --border: #333;
+        --border: #33383f;
         --accent: #6ab0f3;
+        --accent-2: #4fd1c5;
+        --warn: #f0994d;
+        --readout-bg: #060c09;
+        --readout-fg: #4ade80;
       }
     }
     * { box-sizing: border-box; }
@@ -29,38 +41,94 @@
       color: var(--fg);
       line-height: 1.5;
     }
-    header {
-      padding: 1.5rem 1.5rem 1rem;
-      border-bottom: 1px solid var(--border);
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
-    header h1 { margin: 0 0 0.25rem; font-size: 1.4rem; }
-    header p { margin: 0; color: var(--muted); font-size: 0.95rem; }
-    nav { margin-top: 0.75rem; }
-    nav a { color: var(--accent); text-decoration: none; margin-right: 1rem; font-size: 0.9rem; }
-    nav a:hover { text-decoration: underline; }
-    main { max-width: 960px; margin: 0 auto; padding: 1.5rem; }
+    header {
+      padding: 1.25rem 1.5rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 0.9rem;
+    }
+    header img.brand-mark { width: 42px; height: 42px; flex-shrink: 0; }
+    header .brand-text { flex: 1; min-width: 0; }
+    header h1 { margin: 0; font-size: 1.25rem; letter-spacing: 0.01em; }
+    header p { margin: 0.15rem 0 0; color: var(--muted); font-size: 0.9rem; }
+    nav { display: flex; gap: 1rem; flex-wrap: wrap; }
+    nav a {
+      color: var(--fg);
+      text-decoration: none;
+      font-size: 0.88rem;
+      font-weight: 600;
+      padding: 0.4rem 0.1rem;
+      border-bottom: 2px solid transparent;
+    }
+    nav a:hover { border-bottom-color: var(--accent); }
+    main { max-width: 1000px; margin: 0 auto; padding: 1.75rem 1.5rem; }
     footer { text-align: center; color: var(--muted); font-size: 0.85rem; padding: 2rem 1rem; }
     a { color: var(--accent); }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { padding: 0.5rem; text-align: left; }
-    th { border-bottom: 2px solid var(--border); }
-    td { border-bottom: 1px solid var(--border); vertical-align: top; }
-    form.filters { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
-    form.filters input, form.filters select, form.filters button {
-      padding: 0.4rem 0.6rem;
+
+    .pill {
+      display: inline-block;
+      padding: 0.15rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+    .pill-ham { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+    .pill-gmrs { background: color-mix(in srgb, var(--accent-2) 20%, transparent); color: var(--accent-2); }
+    .pill-ares { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+    .pill-day {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--muted);
+      background: var(--bg);
       border: 1px solid var(--border);
       border-radius: 4px;
-      background: var(--bg);
-      color: var(--fg);
+      padding: 0.1rem 0.4rem;
+      margin: 0 0.25rem 0.25rem 0;
     }
-    .empty-state { color: var(--muted); }
+
+    form.filters { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1.75rem; }
+    form.filters input, form.filters select, form.filters button {
+      padding: 0.45rem 0.65rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--fg);
+      font-size: 0.9rem;
+    }
+    form.filters button {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    form.filters button:hover { filter: brightness(1.08); }
+
+    .empty-state {
+      color: var(--muted);
+      text-align: center;
+      padding: 3rem 1.5rem;
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+    }
+    .empty-state svg { width: 56px; height: 56px; margin-bottom: 0.75rem; opacity: 0.8; }
   </style>
   {% block extra_head %}{% endblock %}
 </head>
 <body>
   <header>
-    <h1>Net Repository</h1>
-    <p>A central, community-maintained directory of amateur radio and GMRS nets.</p>
+    <img class="brand-mark" src="/static/logo.svg" alt="Net Repository">
+    <div class="brand-text">
+      <h1>Net Repository</h1>
+      <p>A central, community-maintained directory of amateur radio and GMRS nets.</p>
+    </div>
     <nav>
       <a href="/">Home</a>
       <a href="/nets">Directory</a>
