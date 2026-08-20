@@ -33,9 +33,12 @@ Endpoints:
     GET  /admin/login              Login form
     POST /admin/login              Authenticate, sets session cookie
     POST /admin/logout             Clear session
-    GET  /admin                    Key-request review dashboard
-    POST /admin/ui/key-requests/{id}/approve  Approve (from dashboard)
-    POST /admin/ui/key-requests/{id}/reject   Reject (from dashboard)
+    GET  /admin                    Dashboard: pending submissions, key requests, API keys
+    POST /admin/ui/submissions/{id}/approve   Approve a submission (from dashboard)
+    POST /admin/ui/submissions/{id}/reject    Reject a submission (from dashboard)
+    POST /admin/ui/key-requests/{id}/approve  Approve a key request (from dashboard)
+    POST /admin/ui/key-requests/{id}/reject   Reject a key request (from dashboard)
+    POST /admin/ui/keys/{id}/revoke           Revoke an API key (from dashboard)
 """
 
 import hashlib
@@ -671,20 +674,11 @@ def admin_get_submission(
     return SubmissionOut.model_validate(sub)
 
 
-@app.post("/admin/submissions/{submission_id}/approve", tags=["admin"])
-def admin_approve_submission(
-    submission_id: int,
-    action: ReviewAction,
-    db: Session = Depends(get_db),
-    _: None = Depends(require_admin),
-):
+def approve_submission(db: Session, sub: Submission, reviewer: str, notes: Optional[str]) -> Net:
     """
-    Approve a pending submission.  Creates (or updates) a Net record from the
-    submitted payload and marks it published.
+    Publishes a net from a pending submission's payload. Shared by the JSON
+    admin API and the dashboard approve button. Raises 409 if not pending.
     """
-    sub = db.query(Submission).filter_by(id=submission_id).first()
-    if not sub:
-        raise HTTPException(status_code=404, detail="Submission not found.")
     if sub.status != "pending":
         raise HTTPException(status_code=409, detail=f"Submission is already '{sub.status}'.")
 
@@ -703,7 +697,7 @@ def admin_approve_submission(
         source_instance_url=sub.source_instance_url,
         source_net_id=sub.source_net_id,
         status="published",
-        reviewed_by=action.reviewer,
+        reviewed_by=reviewer,
         reviewed_at=now,
         published_at=now,
     )
@@ -722,11 +716,41 @@ def admin_approve_submission(
 
     sub.status = "approved"
     sub.net_id = net.id
-    sub.moderator_notes = action.notes
-    sub.reviewed_by = action.reviewer
+    sub.moderator_notes = notes
+    sub.reviewed_by = reviewer
     sub.reviewed_at = now
 
     db.commit()
+    return net
+
+
+def reject_submission(db: Session, sub: Submission, reviewer: str, notes: Optional[str]) -> None:
+    """Rejects a pending submission. Shared by the JSON admin API and the dashboard reject button."""
+    if sub.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Submission is already '{sub.status}'.")
+
+    sub.status = "rejected"
+    sub.moderator_notes = notes
+    sub.reviewed_by = reviewer
+    sub.reviewed_at = utcnow()
+    db.commit()
+
+
+@app.post("/admin/submissions/{submission_id}/approve", tags=["admin"])
+def admin_approve_submission(
+    submission_id: int,
+    action: ReviewAction,
+    db: Session = Depends(get_db),
+    _: None = Depends(require_admin),
+):
+    """
+    Approve a pending submission.  Creates (or updates) a Net record from the
+    submitted payload and marks it published.
+    """
+    sub = db.query(Submission).filter_by(id=submission_id).first()
+    if not sub:
+        raise HTTPException(status_code=404, detail="Submission not found.")
+    net = approve_submission(db, sub, action.reviewer, action.notes)
     return {"message": f"Net '{net.name}' published (id={net.id})."}
 
 
@@ -741,15 +765,7 @@ def admin_reject_submission(
     sub = db.query(Submission).filter_by(id=submission_id).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Submission not found.")
-    if sub.status != "pending":
-        raise HTTPException(status_code=409, detail=f"Submission is already '{sub.status}'.")
-
-    now = utcnow()
-    sub.status = "rejected"
-    sub.moderator_notes = action.notes
-    sub.reviewed_by = action.reviewer
-    sub.reviewed_at = now
-    db.commit()
+    reject_submission(db, sub, action.reviewer, action.notes)
     return {"message": "Submission rejected."}
 
 
@@ -965,10 +981,18 @@ def admin_dashboard(request: Request, db: Session = Depends(get_db)):
         .all()
     )
     keys = db.query(ApiKey).order_by(ApiKey.created_at.desc()).all()
+    pending_subs = (
+        db.query(Submission)
+        .filter_by(status="pending")
+        .order_by(Submission.created_at.asc())
+        .all()
+    )
+    submissions = [{"sub": sub, "payload": json.loads(sub.submitted_payload)} for sub in pending_subs]
     return templates.TemplateResponse(request, "admin_dashboard.html", {
         "username": username,
         "requests": reqs,
         "keys": keys,
+        "submissions": submissions,
     })
 
 
@@ -1021,4 +1045,36 @@ def admin_ui_revoke_key(request: Request, key_id: int, db: Session = Depends(get
     if key:
         key.is_active = False
         db.commit()
+    return RedirectResponse("/admin", status_code=303)
+
+
+@app.post("/admin/ui/submissions/{submission_id}/approve", tags=["admin-ui"])
+def admin_ui_approve_submission(
+    request: Request,
+    submission_id: int,
+    notes: Optional[str] = Form(default=None),
+    db: Session = Depends(get_db),
+):
+    username = get_current_admin_username(request)
+    if not username:
+        return RedirectResponse("/admin/login", status_code=303)
+    sub = db.query(Submission).filter_by(id=submission_id).first()
+    if sub and sub.status == "pending":
+        approve_submission(db, sub, username, notes)
+    return RedirectResponse("/admin", status_code=303)
+
+
+@app.post("/admin/ui/submissions/{submission_id}/reject", tags=["admin-ui"])
+def admin_ui_reject_submission(
+    request: Request,
+    submission_id: int,
+    notes: Optional[str] = Form(default=None),
+    db: Session = Depends(get_db),
+):
+    username = get_current_admin_username(request)
+    if not username:
+        return RedirectResponse("/admin/login", status_code=303)
+    sub = db.query(Submission).filter_by(id=submission_id).first()
+    if sub and sub.status == "pending":
+        reject_submission(db, sub, username, notes)
     return RedirectResponse("/admin", status_code=303)

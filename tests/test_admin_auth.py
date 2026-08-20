@@ -1,8 +1,9 @@
 """Tests for the session-based admin login UI (separate from ADMIN_TOKEN)."""
 
-from models import ApiKeyRequest, ApiKey
+from models import ApiKeyRequest, ApiKey, Net
 from main import sha256
 from tests.conftest import login_as_admin, ADMIN_USERNAME, ADMIN_PASSWORD
+from tests.test_admin import make_pending_submission
 
 
 def test_dashboard_redirects_when_logged_out(client):
@@ -115,3 +116,56 @@ def test_ui_revoke_requires_login(client, db):
 
     db.refresh(key)
     assert key.is_active is True
+
+
+def test_dashboard_lists_submissions(client, db, admin_user):
+    make_pending_submission(db)
+    login_as_admin(client)
+    r = client.get("/admin")
+    assert r.status_code == 200
+    assert "Admin Test Net" in r.text
+
+
+def test_ui_approve_submission_publishes_net(client, db, admin_user):
+    sub = make_pending_submission(db)
+    login_as_admin(client)
+    r = client.post(
+        f"/admin/ui/submissions/{sub.id}/approve",
+        data={"notes": "looks good"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+    db.refresh(sub)
+    assert sub.status == "approved"
+    assert sub.reviewed_by == ADMIN_USERNAME
+
+    net = db.query(Net).filter_by(id=sub.net_id).first()
+    assert net is not None
+    assert net.status == "published"
+
+
+def test_ui_reject_submission(client, db, admin_user):
+    sub = make_pending_submission(db)
+    login_as_admin(client)
+    r = client.post(
+        f"/admin/ui/submissions/{sub.id}/reject",
+        data={"notes": "duplicate"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+    db.refresh(sub)
+    assert sub.status == "rejected"
+    assert sub.reviewed_by == ADMIN_USERNAME
+    assert db.query(Net).count() == 0
+
+
+def test_ui_approve_submission_requires_login(client, db):
+    sub = make_pending_submission(db)
+    r = client.post(f"/admin/ui/submissions/{sub.id}/approve", data={}, follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/admin/login"
+
+    db.refresh(sub)
+    assert sub.status == "pending"

@@ -65,6 +65,42 @@
   </form>
 </div>
 
+<h2 class="section-title">Pending Net Submissions</h2>
+{% if submissions %}
+  {% for item in submissions %}
+  {% set sub = item.sub %}
+  {% set net = item.payload %}
+  <div class="request-card">
+    <h3>
+      {{ net.name }}
+      <span class="pill {{ 'pill-ham' if net.net_type == 'ham' else 'pill-gmrs' }}">{{ net.net_type }}</span>
+    </h3>
+    <div class="request-meta">
+      {{ net.frequency or "—" }}{% if net.band %} · {{ net.band }}{% endif %}{% if net.mode %} · {{ net.mode }}{% endif %}
+      {% if net.region or net.state %} · {{ [net.region, net.state] | select | join(", ") }}{% endif %}
+      · submitted {{ sub.created_at.strftime("%Y-%m-%d %H:%M UTC") }}
+      {% if sub.source_instance_url %} · from {{ sub.source_instance_url }}{% endif %}
+      {% if sub.submitted_by_callsign %} · {{ sub.submitted_by_callsign }}{% endif %}
+    </div>
+    {% if net.description %}<div class="request-notes">{{ net.description }}</div>{% endif %}
+    <div class="request-actions">
+      <form method="post" action="/admin/ui/submissions/{{ sub.id }}/approve">
+        <input type="text" name="notes" placeholder="Notes (optional)">
+        <button type="submit" class="btn-approve">Approve &amp; Publish</button>
+      </form>
+      <form method="post" action="/admin/ui/submissions/{{ sub.id }}/reject">
+        <input type="text" name="notes" placeholder="Reason (optional)">
+        <button type="submit" class="btn-reject">Reject</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+{% else %}
+<div class="empty-state">
+  <p>No pending net submissions right now.</p>
+</div>
+{% endif %}
+
 <h2 class="section-title">Pending Key Requests</h2>
 {% if requests %}
   {% for req in requests %}
