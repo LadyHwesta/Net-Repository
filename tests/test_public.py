@@ -88,3 +88,29 @@ def test_directory_alias(client, db):
     r = client.get("/directory")
     assert r.status_code == 200
     assert len(r.json()) == 1
+
+
+def test_empty_net_type_is_not_a_filter(client, db):
+    """A browser <select> submits net_type= (empty) for its 'Any type' option — must not 422."""
+    make_published_net(db, name="Ham Net", net_type="ham")
+    r = client.get("/nets?net_type=")
+    assert r.status_code == 200
+    assert len(r.json()) == 1
+
+
+def test_invalid_net_type_still_rejected(client):
+    r = client.get("/nets?net_type=bogus")
+    assert r.status_code == 422
+
+
+def test_validation_error_renders_html_page_for_browsers(client):
+    r = client.get("/nets?net_type=bogus", headers={"Accept": "text/html"})
+    assert r.status_code == 422
+    assert "text/html" in r.headers["content-type"]
+    assert "422" in r.text
+
+
+def test_not_found_renders_html_page_for_browsers(client):
+    r = client.get("/nets/999", headers={"Accept": "text/html"})
+    assert r.status_code == 404
+    assert "text/html" in r.headers["content-type"]

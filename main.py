@@ -47,6 +47,8 @@ from typing import Optional, List
 
 import bcrypt
 from fastapi import Depends, FastAPI, Form, HTTPException, Header, Query, Request
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -71,7 +73,6 @@ app = FastAPI(
     version="1.0.0",
 )
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 if os.path.isdir("static"):
     app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -110,6 +111,41 @@ def wants_html(request: Request) -> bool:
     """True when the client's Accept header prefers HTML over JSON (i.e. a browser)."""
     accept = request.headers.get("accept", "")
     return "text/html" in accept and "application/json" not in accept.split(",")[0]
+
+
+@app.exception_handler(HTTPException)
+async def html_aware_http_exception_handler(request: Request, exc: HTTPException):
+    """Browsers get a friendly error page; API clients get the usual JSON body."""
+    if wants_html(request):
+        return templates.TemplateResponse(
+            request, "error.html",
+            {"status_code": exc.status_code, "detail": exc.detail},
+            status_code=exc.status_code,
+            headers=exc.headers,
+        )
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def html_aware_validation_exception_handler(request: Request, exc: RequestValidationError):
+    if wants_html(request):
+        return templates.TemplateResponse(
+            request, "error.html",
+            {"status_code": 422, "detail": "That request wasn't valid — check the values and try again."},
+            status_code=422,
+        )
+    return await request_validation_exception_handler(request, exc)
+
+
+@app.exception_handler(RateLimitExceeded)
+async def html_aware_rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    if wants_html(request):
+        return templates.TemplateResponse(
+            request, "error.html",
+            {"status_code": 429, "detail": "Too many requests — please slow down and try again shortly."},
+            status_code=429,
+        )
+    return _rate_limit_exceeded_handler(request, exc)
 
 
 def sha256(value: str) -> str:
@@ -376,7 +412,7 @@ def root(request: Request):
 def list_nets(
     request: Request,
     q: Optional[str] = Query(default=None, description="Search by name or description"),
-    net_type: Optional[str] = Query(default=None, pattern=r"^(ham|gmrs)$"),
+    net_type: Optional[str] = Query(default=None, max_length=10),
     state: Optional[str] = Query(default=None, max_length=50),
     band: Optional[str] = Query(default=None, max_length=20),
     mode: Optional[str] = Query(default=None, max_length=20),
@@ -386,6 +422,12 @@ def list_nets(
     db: Session = Depends(get_db),
 ):
     """List published nets. Supports text search and filtering."""
+    # Treat an empty string (e.g. a browser <select> "Any type" option, which
+    # submits net_type=) the same as "no filter" rather than a validation error.
+    net_type = net_type or None
+    if net_type and net_type not in ("ham", "gmrs"):
+        raise HTTPException(status_code=422, detail="net_type must be 'ham' or 'gmrs'.")
+
     query = db.query(Net).filter(Net.status == "published")
 
     if q:
