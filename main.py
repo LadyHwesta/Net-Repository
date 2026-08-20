@@ -12,7 +12,8 @@ Endpoints:
     GET  /keys/request/status      Poll a key request; returns the key once approved
 
   Submitter (API key required, prefix 'nr_'):
-    POST /nets/submit              Submit a net for moderation
+    POST /nets/submit              Submit a net for moderation, or update
+                                    one this source already published here
 
   Admin — JSON API (ADMIN_TOKEN env var):
     GET  /admin/submissions        List submissions (filterable by status)
@@ -493,38 +494,58 @@ def submit_net(
     db: Session = Depends(get_db),
 ):
     """
-    Submit a net for moderation.  Requires an 'nr_' prefixed API key in the
-    Authorization: Bearer header.
+    Submit a net for moderation, or — if this instance already has a
+    published net here with the same source_net_id — update it directly.
+    Requires an 'nr_' prefixed API key in the Authorization: Bearer header.
 
-    Returns 202 Accepted.  The submission enters a pending queue and is
-    reviewed before being published.
+    A first-time submission enters a pending queue and is reviewed before
+    being published. Updates to an already-published net from the same
+    source are trusted (the API key already proves the source's identity
+    and this exact net was approved once already) and applied immediately,
+    with no re-review needed.
     """
     api_key = resolve_api_key(authorization, db)
 
-    # Check for an existing net or pending submission from the same source to avoid duplicates
     if api_key.instance_url and payload.source_net_id:
         existing_net = db.query(Net).filter_by(
             source_instance_url=api_key.instance_url,
             source_net_id=payload.source_net_id,
-        ).filter(Net.status.in_(["published", "pending"])).first()
+            status="published",
+        ).first()
         if existing_net:
-            return SubmitResponse(
-                submission_id=0,
-                message=f"A net from this source with source_net_id={payload.source_net_id} "
-                        f"already exists (net id={existing_net.id}, status={existing_net.status}). "
-                        "No duplicate created.",
+            snapshot = payload.model_dump_json()
+            apply_net_update(db, existing_net, json.loads(snapshot))
+            audit_entry = Submission(
+                submitted_payload=snapshot,
+                submitted_by_callsign=payload.submitted_by_callsign,
+                source_instance_url=api_key.instance_url,
+                source_net_id=payload.source_net_id,
+                api_key_id=api_key.id,
+                status="approved",
+                net_id=existing_net.id,
+                reviewed_by="auto (source update)",
+                reviewed_at=utcnow(),
             )
+            db.add(audit_entry)
+            db.commit()
+            db.refresh(audit_entry)
+            return SubmitResponse(
+                submission_id=audit_entry.id,
+                message=f"Existing net updated (net id={existing_net.id}). No new moderation needed.",
+            )
+
         existing_sub = db.query(Submission).filter_by(
             source_instance_url=api_key.instance_url,
             source_net_id=payload.source_net_id,
             status="pending",
         ).first()
         if existing_sub:
+            existing_sub.submitted_payload = payload.model_dump_json()
+            existing_sub.submitted_by_callsign = payload.submitted_by_callsign
+            db.commit()
             return SubmitResponse(
-                submission_id=0,
-                message=f"A pending submission from this source with source_net_id={payload.source_net_id} "
-                        f"already exists (submission id={existing_sub.id}). "
-                        "No duplicate created.",
+                submission_id=existing_sub.id,
+                message=f"Updated the pending submission (id={existing_sub.id}) still awaiting moderation.",
             )
 
     snapshot = payload.model_dump_json()
@@ -674,6 +695,38 @@ def admin_get_submission(
     return SubmissionOut.model_validate(sub)
 
 
+# Payload fields that come from the Submission/ApiKey record rather than the
+# submitted NetIn body itself — excluded when mapping a payload onto a Net.
+_SUBMISSION_OVERRIDE_FIELDS = {"schedules", "source", "source_instance_url", "source_net_id"}
+
+
+def apply_net_update(db: Session, net: Net, data: dict) -> None:
+    """
+    Applies a resubmitted payload's fields onto an already-published Net,
+    in place — used when a source updates a net it already published here.
+    Replaces the net's schedules wholesale with the new set.
+    """
+    schedules_data = data.pop("schedules", [])
+    for k, v in data.items():
+        if hasattr(Net, k) and k not in _SUBMISSION_OVERRIDE_FIELDS:
+            setattr(net, k, v)
+
+    # Explicit delete-then-flush-then-insert: reassigning net.schedules and
+    # relying on the ORM's cascade ordering can insert a new row before the
+    # old one is deleted, tripping the (net_id, day_of_week, start_time,
+    # timezone) unique constraint when a schedule is unchanged.
+    db.query(NetSchedule).filter_by(net_id=net.id).delete()
+    db.flush()
+    for s in schedules_data:
+        db.add(NetSchedule(
+            net_id=net.id,
+            day_of_week=s["day_of_week"],
+            start_time=s["start_time"],
+            timezone=s.get("timezone", "UTC"),
+            notes=s.get("notes"),
+        ))
+
+
 def approve_submission(db: Session, sub: Submission, reviewer: str, notes: Optional[str]) -> Net:
     """
     Publishes a net from a pending submission's payload. Shared by the JSON
@@ -687,12 +740,8 @@ def approve_submission(db: Session, sub: Submission, reviewer: str, notes: Optio
 
     now = utcnow()
 
-    # These fields are set from the Submission record rather than the payload,
-    # so exclude them from the dict splat to avoid duplicate keyword arguments.
-    _override_fields = {"schedules", "source", "source_instance_url", "source_net_id"}
-
     net = Net(
-        **{k: v for k, v in data.items() if hasattr(Net, k) and k not in _override_fields},
+        **{k: v for k, v in data.items() if hasattr(Net, k) and k not in _SUBMISSION_OVERRIDE_FIELDS},
         source="ham_net_tracker" if sub.source_instance_url else "manual",
         source_instance_url=sub.source_instance_url,
         source_net_id=sub.source_net_id,

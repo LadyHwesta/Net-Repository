@@ -221,8 +221,19 @@ Content-Type: application/json
 }
 ```
 
-`source_net_id` is the net's ID in the submitting system (used for deduplication).
-Returns `202 Accepted` with a `submission_id` for tracking.
+`source_net_id` is the net's ID in the submitting system, used to match this
+submission against anything already sent from the same source. Returns
+`202 Accepted` with a `submission_id` for tracking.
+
+**Re-submitting the same `source_net_id`** (e.g. after editing a net's
+schedule or frequency) behaves differently depending on where it is:
+
+- If that net is **already published** here, the update is applied directly
+  — no new moderation, since the API key already proves the source's
+  identity and this exact net was approved once already.
+- If it's **still pending** review, the queued submission's payload is
+  updated in place rather than creating a second one to review.
+- Otherwise, it's a normal new submission that enters the moderation queue.
 
 ### API Key Requests (no authentication to request)
 
