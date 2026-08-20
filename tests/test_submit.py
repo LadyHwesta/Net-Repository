@@ -130,3 +130,88 @@ def test_submit_invalid_key(client):
         headers={"Authorization": "Bearer nr_bogus"},
     )
     assert r.status_code == 401
+
+
+def publish_sample_net(client, headers):
+    sub_id = client.post("/nets/submit", json=SAMPLE_NET, headers=headers).json()["submission_id"]
+    client.post(f"/admin/submissions/{sub_id}/approve", json={"reviewer": "KD9XYZ"}, headers=ADMIN_HEADERS)
+    return sub_id
+
+
+def test_stats_requires_api_key(client):
+    r = client.post("/nets/stats", json={"source_net_id": 42, "checkin_count": 5, "session_date": "2026-08-18T19:30:00Z"})
+    assert r.status_code == 401
+
+
+def test_stats_unknown_net_404(client, db):
+    raw = make_api_key(db)
+    r = client.post(
+        "/nets/stats",
+        json={"source_net_id": 999, "checkin_count": 5, "session_date": "2026-08-18T19:30:00Z"},
+        headers={"Authorization": f"Bearer {raw}"},
+    )
+    assert r.status_code == 404
+
+
+def test_stats_logs_session_and_updates_rollup(client, db):
+    raw = make_api_key(db)
+    headers = {"Authorization": f"Bearer {raw}"}
+    publish_sample_net(client, headers)
+    net = db.query(Net).filter_by(status="published").first()
+    assert net.session_count == 0
+    assert net.avg_checkins is None
+
+    r = client.post(
+        "/nets/stats",
+        json={"source_net_id": 42, "checkin_count": 8, "session_date": "2026-08-11T19:30:00Z"},
+        headers=headers,
+    )
+    assert r.status_code == 201
+    assert r.json()["net_id"] == net.id
+
+    r2 = client.post(
+        "/nets/stats",
+        json={"source_net_id": 42, "checkin_count": 12, "session_date": "2026-08-18T19:30:00Z"},
+        headers=headers,
+    )
+    assert r2.status_code == 201
+
+    db.refresh(net)
+    assert net.session_count == 2
+    assert net.total_checkins == 20
+    assert net.avg_checkins == 10.0
+    assert net.last_session_at.isoformat().startswith("2026-08-18")
+
+
+def test_stats_public_net_out_includes_rollup(client, db):
+    raw = make_api_key(db)
+    headers = {"Authorization": f"Bearer {raw}"}
+    publish_sample_net(client, headers)
+    client.post(
+        "/nets/stats",
+        json={"source_net_id": 42, "checkin_count": 6, "session_date": "2026-08-18T19:30:00Z"},
+        headers=headers,
+    )
+
+    r = client.get("/nets")
+    data = r.json()[0]
+    assert data["session_count"] == 1
+    assert data["avg_checkins"] == 6.0
+    assert data["last_session_at"].startswith("2026-08-18")
+
+
+def test_admin_can_list_net_sessions(client, db):
+    raw = make_api_key(db)
+    headers = {"Authorization": f"Bearer {raw}"}
+    publish_sample_net(client, headers)
+    net = db.query(Net).filter_by(status="published").first()
+    client.post(
+        "/nets/stats",
+        json={"source_net_id": 42, "checkin_count": 6, "session_date": "2026-08-18T19:30:00Z"},
+        headers=headers,
+    )
+
+    r = client.get(f"/admin/nets/{net.id}/sessions", headers=ADMIN_HEADERS)
+    assert r.status_code == 200
+    assert len(r.json()) == 1
+    assert r.json()[0]["checkin_count"] == 6

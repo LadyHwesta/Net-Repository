@@ -36,6 +36,13 @@
   .readout .mode { font-size: 0.75rem; opacity: 0.75; text-transform: uppercase; }
   .net-meta { color: var(--muted); font-size: 0.85rem; }
   .net-schedule { font-size: 0.85rem; }
+  .net-stats {
+    font-size: 0.8rem;
+    color: var(--accent-2);
+    border-top: 1px solid var(--border);
+    padding-top: 0.5rem;
+    margin-top: 0.1rem;
+  }
 </style>
 {% endblock %}
 {% block content %}
@@ -84,6 +91,14 @@
         <span class="net-meta">No schedule listed</span>
       {% endfor %}
     </div>
+
+    {% if net.session_count %}
+    <div class="net-stats">
+      {{ net.session_count }} session{{ "s" if net.session_count != 1 else "" }} logged
+      · avg {{ net.avg_checkins }} check-in{{ "s" if net.avg_checkins != 1 else "" }}
+      · last session {{ net.last_session_at.strftime("%Y-%m-%d") if net.last_session_at else "—" }}
+    </div>
+    {% endif %}
   </div>
   {% endfor %}
 </div>

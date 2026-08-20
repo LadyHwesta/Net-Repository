@@ -14,6 +14,8 @@ Endpoints:
   Submitter (API key required, prefix 'nr_'):
     POST /nets/submit              Submit a net for moderation, or update
                                     one this source already published here
+    POST /nets/stats               Log a session (e.g. on net close) for a
+                                    published net this source owns
 
   Admin — JSON API (ADMIN_TOKEN env var):
     GET  /admin/submissions        List submissions (filterable by status)
@@ -29,6 +31,7 @@ Endpoints:
     POST /admin/key-requests/{id}/reject   Reject a key request
     PATCH /admin/nets/{id}         Edit a published net directly
     DELETE /admin/nets/{id}        Retire (soft-delete) a net
+    GET  /admin/nets/{id}/sessions List a net's raw logged sessions
 
   Admin — browser UI (session login, separate from ADMIN_TOKEN):
     GET  /admin/login              Login form
@@ -64,7 +67,7 @@ from slowapi.errors import RateLimitExceeded
 from starlette.middleware.sessions import SessionMiddleware
 
 from database import get_db, init_db
-from models import Net, NetSchedule, ApiKey, Submission, SystemSetting, AdminUser, ApiKeyRequest
+from models import Net, NetSchedule, NetSession, ApiKey, Submission, SystemSetting, AdminUser, ApiKeyRequest
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -109,6 +112,16 @@ app.add_middleware(
 
 def utcnow():
     return datetime.now(timezone.utc)
+
+
+def ensure_utc(dt: datetime) -> datetime:
+    """
+    Treats a naive datetime as UTC. SQLite doesn't preserve tzinfo through a
+    DateTime(timezone=True) round-trip (values reload as naive once the ORM
+    session expires them after a commit), so comparisons need this even
+    though the app only ever deals in UTC.
+    """
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 def wants_html(request: Request) -> bool:
@@ -274,6 +287,9 @@ class NetOut(BaseModel):
     source_instance_url: Optional[str]
     published_at: Optional[datetime]
     schedules: List[ScheduleOut] = []
+    session_count: int
+    avg_checkins: Optional[float]
+    last_session_at: Optional[datetime]
 
     model_config = {"from_attributes": True}
 
@@ -384,6 +400,27 @@ class ClaimStatusOut(BaseModel):
     message: str
     api_key: Optional[str] = None
     notes: Optional[str] = None
+
+
+class NetSessionIn(BaseModel):
+    source_net_id: int = Field(..., description="This net's ID in the submitting system")
+    checkin_count: int = Field(..., ge=0)
+    session_date: datetime = Field(..., description="When the net ran/closed")
+
+
+class NetSessionCreated(BaseModel):
+    id: int
+    net_id: int
+    message: str
+
+
+class NetSessionOut(BaseModel):
+    id: int
+    session_date: datetime
+    checkin_count: int
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
 
 
 # ---------------------------------------------------------------------------
@@ -565,6 +602,58 @@ def submit_net(
     return SubmitResponse(
         submission_id=submission.id,
         message="Submission received and queued for moderation.",
+    )
+
+
+@app.post("/nets/stats", response_model=NetSessionCreated, status_code=201, tags=["submit"])
+@limiter.limit("30/minute")
+def submit_net_session(
+    request: Request,
+    payload: NetSessionIn,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db),
+):
+    """
+    Log a net session (e.g. when a net closes) against an already-published
+    net from this source. Requires an 'nr_' prefixed API key — the same trust
+    as /nets/submit, so no moderation is needed for stats.
+
+    Matches the net the same way /nets/submit does: by this API key's
+    instance_url + source_net_id.
+    """
+    api_key = resolve_api_key(authorization, db)
+
+    net = db.query(Net).filter_by(
+        source_instance_url=api_key.instance_url,
+        source_net_id=payload.source_net_id,
+        status="published",
+    ).first()
+    if not net:
+        raise HTTPException(
+            status_code=404,
+            detail="No published net found from this source with that source_net_id.",
+        )
+
+    session = NetSession(
+        net_id=net.id,
+        session_date=payload.session_date,
+        checkin_count=payload.checkin_count,
+        api_key_id=api_key.id,
+    )
+    db.add(session)
+
+    net.session_count += 1
+    net.total_checkins += payload.checkin_count
+    if net.last_session_at is None or ensure_utc(payload.session_date) > ensure_utc(net.last_session_at):
+        net.last_session_at = payload.session_date
+
+    db.commit()
+    db.refresh(session)
+
+    return NetSessionCreated(
+        id=session.id,
+        net_id=net.id,
+        message="Session logged.",
     )
 
 
@@ -851,6 +940,29 @@ def admin_retire_net(
     net.status = "retired"
     db.commit()
     return {"message": f"Net '{net.name}' (id={net_id}) retired."}
+
+
+@app.get("/admin/nets/{net_id}/sessions", response_model=List[NetSessionOut], tags=["admin"])
+def admin_list_net_sessions(
+    net_id: int,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: None = Depends(require_admin),
+):
+    """List the raw logged sessions behind a net's aggregate stats."""
+    net = db.query(Net).filter_by(id=net_id).first()
+    if not net:
+        raise HTTPException(status_code=404, detail="Net not found.")
+    sessions = (
+        db.query(NetSession)
+        .filter_by(net_id=net_id)
+        .order_by(NetSession.session_date.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    return [NetSessionOut.model_validate(s) for s in sessions]
 
 
 # ---------------------------------------------------------------------------

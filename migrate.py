@@ -32,11 +32,18 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://netrepo:changeme@localhos
 # Each entry is a (description, sql) tuple.
 # ---------------------------------------------------------------------------
 MIGRATIONS = [
-    # Example — uncomment and adapt when a new column is added:
-    # (
-    #     "Add foo column to nets (2026-09-01)",
-    #     "ALTER TABLE nets ADD COLUMN IF NOT EXISTS foo TEXT;",
-    # ),
+    (
+        "Add net session stats columns to nets (2026-08-20)",
+        "ALTER TABLE nets ADD COLUMN IF NOT EXISTS session_count INTEGER NOT NULL DEFAULT 0;",
+    ),
+    (
+        "Add total_checkins column to nets (2026-08-20)",
+        "ALTER TABLE nets ADD COLUMN IF NOT EXISTS total_checkins INTEGER NOT NULL DEFAULT 0;",
+    ),
+    (
+        "Add last_session_at column to nets (2026-08-20)",
+        "ALTER TABLE nets ADD COLUMN IF NOT EXISTS last_session_at TIMESTAMPTZ;",
+    ),
 ]
 # ---------------------------------------------------------------------------
 

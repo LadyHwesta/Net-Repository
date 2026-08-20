@@ -29,7 +29,10 @@ and consume.
   via a long-lived API key; submissions enter a moderation queue before publish
 - **Admin moderation** — approve, reject, or edit submissions; retire stale entries
 - **Duplicate prevention** — submissions from the same source instance + net ID
-  are detected and skipped automatically
+  update the existing net instead of creating a duplicate
+- **Net session stats** — a source can log a session (e.g. when a net closes)
+  via `POST /nets/stats`; the directory shows each net's session count,
+  average check-ins, and last-session date
 - **API key management** — admins create/revoke `nr_`-prefixed keys for
   submitters; keys are stored as SHA-256 hashes, shown raw only at creation
 - **Self-service key requests** — prospective submitters request a key via
@@ -235,6 +238,30 @@ schedule or frequency) behaves differently depending on where it is:
   updated in place rather than creating a second one to review.
 - Otherwise, it's a normal new submission that enters the moderation queue.
 
+### Net Session Stats (API key required)
+
+Log a session against a net this source already has published here — e.g.
+call this when the net closes:
+
+```
+POST /nets/stats
+Authorization: Bearer nr_<your-key>
+Content-Type: application/json
+
+{
+  "source_net_id": 12,
+  "checkin_count": 9,
+  "session_date": "2026-08-18T19:30:00Z"
+}
+```
+
+The net is matched the same way as `/nets/submit` — by this API key's
+`instance_url` + `source_net_id` — and must already be published (`404` if
+not found). No moderation needed; returns `201` with the logged session's
+`id`. The directory's `GET /nets` response includes each net's rolled-up
+`session_count`, `avg_checkins`, and `last_session_at`, and the public
+directory page displays them on each net's card.
+
 ### API Key Requests (no authentication to request)
 
 Instead of an admin manually creating a key via `POST /admin/keys`, a
@@ -279,6 +306,7 @@ All admin JSON endpoints require `Authorization: Bearer <ADMIN_TOKEN>`.
 | `POST` | `/admin/submissions/{id}/reject` | Reject submission |
 | `PATCH` | `/admin/nets/{id}` | Edit a published net |
 | `DELETE` | `/admin/nets/{id}` | Retire a net (soft-delete) |
+| `GET` | `/admin/nets/{id}/sessions` | List a net's raw logged sessions |
 | `GET` | `/admin/keys` | List API keys |
 | `POST` | `/admin/keys` | Create a new API key directly |
 | `DELETE` | `/admin/keys/{id}` | Revoke an API key |

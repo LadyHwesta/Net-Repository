@@ -56,7 +56,20 @@ class Net(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
+    # Session stats — denormalized rollup of NetSession rows, updated as each
+    # session is pushed, so listing nets never needs a live aggregate query.
+    session_count = Column(Integer, nullable=False, default=0)
+    total_checkins = Column(Integer, nullable=False, default=0)
+    last_session_at = Column(DateTime(timezone=True), nullable=True)
+
     schedules = relationship("NetSchedule", back_populates="net", cascade="all, delete-orphan")
+    sessions = relationship("NetSession", back_populates="net", cascade="all, delete-orphan")
+
+    @property
+    def avg_checkins(self):
+        if not self.session_count:
+            return None
+        return round(self.total_checkins / self.session_count, 1)
 
     def __repr__(self):
         return f"<Net name={self.name} status={self.status}>"
@@ -84,6 +97,27 @@ class NetSchedule(Base):
     def __repr__(self):
         days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
         return f"<NetSchedule {days[self.day_of_week]} {self.start_time} {self.timezone}>"
+
+
+class NetSession(Base):
+    """
+    A single logged net session, pushed by the submitting source when a net
+    closes. Raw log backing Net's denormalized session_count/total_checkins/
+    last_session_at rollup fields.
+    """
+    __tablename__ = "net_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    net_id = Column(Integer, ForeignKey("nets.id", ondelete="CASCADE"), nullable=False)
+    session_date = Column(DateTime(timezone=True), nullable=False)  # when the net ran/closed
+    checkin_count = Column(Integer, nullable=False)
+    api_key_id = Column(Integer, ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)  # when we received it
+
+    net = relationship("Net", back_populates="sessions")
+
+    def __repr__(self):
+        return f"<NetSession net_id={self.net_id} date={self.session_date} checkins={self.checkin_count}>"
 
 
 class ApiKey(Base):
