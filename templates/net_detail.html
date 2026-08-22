@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}{{ net.name }} — Net Repository{% endblock %}
+{% block meta_description %}{{ net.name }} — {{ net.net_type|upper }} net{% if net.frequency %} on {{ net.frequency }}{% endif %}{% if net.band %} ({{ net.band }}){% endif %}.{% if net.description %} {{ net.description }}{% endif %}{% endblock %}
+{% block extra_head %}
+<style>
+  .breadcrumb { font-size: 0.85rem; margin-bottom: 1rem; }
+  .net-detail {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    max-width: 560px;
+  }
+  .net-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+  .net-detail-head h2 { margin: 0; font-size: 1.4rem; }
+  .net-badges { display: flex; gap: 0.35rem; flex-wrap: wrap; flex-shrink: 0; }
+  .readout { font-size: 1.5rem; }
+  .net-description { font-size: 0.95rem; }
+  .net-detail dt { color: var(--muted); font-size: 0.8rem; margin-top: 0.6rem; }
+  .net-detail dd { margin: 0; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="breadcrumb"><a href="/nets">← Back to the directory</a></div>
+
+<div class="net-detail">
+  <div class="net-detail-head">
+    <h2>{{ net.name }}</h2>
+    <div class="net-badges">
+      <span class="pill {{ 'pill-ham' if net.net_type == 'ham' else 'pill-gmrs' }}">{{ net.net_type }}</span>
+      {% if net.is_ares %}<span class="pill pill-ares">ARES</span>{% endif %}
+    </div>
+  </div>
+
+  <div class="readout mono">
+    <span>{{ net.frequency or "— MHz" }}</span>
+    <span class="mode">{{ net.mode or "" }}{% if net.band %} · {{ net.band }}{% endif %}{% if net.ctcss_tone %} · PL {{ net.ctcss_tone }}{% endif %}</span>
+  </div>
+
+  {% if net.description %}<p class="net-description">{{ net.description }}</p>{% endif %}
+
+  <div class="net-schedule">
+    {% for s in net.schedules %}
+      <span class="pill-day">{{ ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"][s.day_of_week] }} {{ s.start_time }} {{ s.timezone }}</span>
+    {% else %}
+      <span class="net-meta">No schedule listed</span>
+    {% endfor %}
+  </div>
+
+  {% if net.session_count %}
+  <div class="net-stats">
+    {{ net.session_count }} session{{ "s" if net.session_count != 1 else "" }} logged
+    · avg {{ net.avg_checkins }} check-in{{ "s" if net.avg_checkins != 1 else "" }}
+    · last session {{ net.last_session_at.strftime("%Y-%m-%d") if net.last_session_at else "—" }}
+  </div>
+  {% endif %}
+
+  <dl>
+    <dt>Region</dt>
+    <dd>{{ [net.region, net.state] | select | join(", ") or "Not listed" }}</dd>
+
+    {% if net.contact_callsign %}
+    <dt>Contact</dt>
+    <dd>{{ net.contact_callsign }}</dd>
+    {% endif %}
+
+    {% if net.website %}
+    <dt>Website</dt>
+    <dd><a href="{{ net.website }}">{{ net.website }}</a></dd>
+    {% endif %}
+  </dl>
+</div>
+{% endblock %}

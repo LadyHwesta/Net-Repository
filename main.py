@@ -8,6 +8,8 @@ Endpoints:
     GET  /nets                     Search / list published nets
     GET  /nets/{id}                Get a single published net
     GET  /directory                Public directory (same as GET /nets, HTML-friendly alias)
+    GET  /robots.txt               Crawler rules (disallows /admin, /docs, /redoc)
+    GET  /sitemap.xml              Sitemap of / , /nets, and every published net
     POST /keys/request             Request an API key (enters admin review queue)
     GET  /keys/request/status      Poll a key request; returns the key once approved
 
@@ -56,7 +58,7 @@ import bcrypt
 from fastapi import Depends, FastAPI, Form, HTTPException, Header, Query, Request
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -87,6 +89,12 @@ if os.path.isdir("static"):
 templates = Jinja2Templates(directory="templates")
 
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")  # set in .env — required to use admin JSON endpoints
+
+# Used for canonical URLs, sitemap.xml, and Open Graph tags. Falls back to the
+# request's own URL if unset, but that can report the wrong scheme (http)
+# behind a reverse proxy unless uvicorn is run with --proxy-headers — set
+# this explicitly in production.
+APP_BASE_URL = os.getenv("APP_BASE_URL", "").rstrip("/")
 
 SESSION_SECRET_KEY = os.getenv("SESSION_SECRET_KEY", "")
 SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "true").lower() != "false"
@@ -130,13 +138,24 @@ def wants_html(request: Request) -> bool:
     return "text/html" in accept and "application/json" not in accept.split(",")[0]
 
 
+def site_base_url(request: Request) -> str:
+    """Absolute origin for this deployment — prefers APP_BASE_URL (see its definition above)."""
+    return APP_BASE_URL or str(request.base_url).rstrip("/")
+
+
+def seo_context(request: Request) -> dict:
+    """Common template context for canonical URLs and Open Graph tags."""
+    base = site_base_url(request)
+    return {"site_base_url": base, "canonical_url": f"{base}{request.url.path}"}
+
+
 @app.exception_handler(HTTPException)
 async def html_aware_http_exception_handler(request: Request, exc: HTTPException):
     """Browsers get a friendly error page; API clients get the usual JSON body."""
     if wants_html(request):
         return templates.TemplateResponse(
             request, "error.html",
-            {"status_code": exc.status_code, "detail": exc.detail},
+            {"status_code": exc.status_code, "detail": exc.detail, **seo_context(request)},
             status_code=exc.status_code,
             headers=exc.headers,
         )
@@ -148,7 +167,8 @@ async def html_aware_validation_exception_handler(request: Request, exc: Request
     if wants_html(request):
         return templates.TemplateResponse(
             request, "error.html",
-            {"status_code": 422, "detail": "That request wasn't valid — check the values and try again."},
+            {"status_code": 422, "detail": "That request wasn't valid — check the values and try again.",
+             **seo_context(request)},
             status_code=422,
         )
     return await request_validation_exception_handler(request, exc)
@@ -159,7 +179,8 @@ async def html_aware_rate_limit_handler(request: Request, exc: RateLimitExceeded
     if wants_html(request):
         return templates.TemplateResponse(
             request, "error.html",
-            {"status_code": 429, "detail": "Too many requests — please slow down and try again shortly."},
+            {"status_code": 429, "detail": "Too many requests — please slow down and try again shortly.",
+             **seo_context(request)},
             status_code=429,
         )
     return _rate_limit_exceeded_handler(request, exc)
@@ -439,7 +460,7 @@ def startup_event():
 @app.get("/", tags=["public"])
 def root(request: Request):
     if wants_html(request):
-        return templates.TemplateResponse(request, "index.html", {})
+        return templates.TemplateResponse(request, "index.html", seo_context(request))
     return {
         "service": "Net Repository",
         "description": "A central directory of amateur radio and GMRS nets.",
@@ -495,6 +516,7 @@ def list_nets(
             "net_type": net_type,
             "state": state,
             "band": band,
+            **seo_context(request),
         })
     return [NetOut.model_validate(n) for n in nets]
 
@@ -506,6 +528,11 @@ def get_net(request: Request, net_id: int, db: Session = Depends(get_db)):
     net = db.query(Net).filter_by(id=net_id, status="published").first()
     if not net:
         raise HTTPException(status_code=404, detail="Net not found.")
+    if wants_html(request):
+        return templates.TemplateResponse(request, "net_detail.html", {
+            "net": net,
+            **seo_context(request),
+        })
     return NetOut.model_validate(net)
 
 
@@ -516,6 +543,54 @@ def directory(request: Request, db: Session = Depends(get_db)):
     """Public net directory — returns all published nets ordered by name."""
     nets = db.query(Net).filter_by(status="published").order_by(Net.name).all()
     return [NetOut.model_validate(n) for n in nets]
+
+
+@app.get("/robots.txt", include_in_schema=False)
+def robots_txt(request: Request):
+    base = site_base_url(request)
+    content = (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /admin\n"
+        "Disallow: /docs\n"
+        "Disallow: /redoc\n"
+        "\n"
+        f"Sitemap: {base}/sitemap.xml\n"
+    )
+    return Response(content=content, media_type="text/plain")
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+def sitemap_xml(request: Request, db: Session = Depends(get_db)):
+    base = site_base_url(request)
+    nets = db.query(Net).filter_by(status="published").order_by(Net.id).all()
+
+    # (loc, lastmod, changefreq, priority) — loc/lastmod are built only from
+    # the base URL, integer IDs, and ISO dates, so no escaping is needed.
+    entries = [
+        (f"{base}/", None, "weekly", "1.0"),
+        (f"{base}/nets", None, "daily", "0.9"),
+    ]
+    for net in nets:
+        lastmod = net.updated_at or net.published_at or net.created_at
+        entries.append((f"{base}/nets/{net.id}", lastmod.date().isoformat(), "weekly", "0.6"))
+
+    url_blocks = []
+    for loc, lastmod, changefreq, priority in entries:
+        lastmod_tag = f"    <lastmod>{lastmod}</lastmod>\n" if lastmod else ""
+        url_blocks.append(
+            f"  <url>\n    <loc>{loc}</loc>\n{lastmod_tag}"
+            f"    <changefreq>{changefreq}</changefreq>\n"
+            f"    <priority>{priority}</priority>\n  </url>"
+        )
+
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + "\n".join(url_blocks) +
+        "\n</urlset>"
+    )
+    return Response(content=xml, media_type="application/xml")
 
 
 # ---------------------------------------------------------------------------
@@ -1100,7 +1175,7 @@ def admin_reject_key_request(
 def admin_login_form(request: Request):
     if get_current_admin_username(request):
         return RedirectResponse("/admin", status_code=303)
-    return templates.TemplateResponse(request, "admin_login.html", {"error": None})
+    return templates.TemplateResponse(request, "admin_login.html", {"error": None, **seo_context(request)})
 
 
 @app.post("/admin/login", tags=["admin-ui"])
@@ -1115,7 +1190,7 @@ def admin_login_submit(
     if not user or not verify_password(password, user.password_hash):
         return templates.TemplateResponse(
             request, "admin_login.html",
-            {"error": "Invalid username or password."},
+            {"error": "Invalid username or password.", **seo_context(request)},
             status_code=401,
         )
     user.last_login_at = utcnow()
@@ -1154,6 +1229,7 @@ def admin_dashboard(request: Request, db: Session = Depends(get_db)):
         "requests": reqs,
         "keys": keys,
         "submissions": submissions,
+        **seo_context(request),
     })
 
 

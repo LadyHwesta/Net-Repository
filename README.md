@@ -41,6 +41,9 @@ and consume.
   key-copying required
 - **Admin accounts** — named username/password logins (bcrypt-hashed) protect
   the browser admin UI, separate from the `ADMIN_TOKEN` used by the JSON API
+- **SEO** — every published net has its own crawlable page (`/nets/{id}`),
+  with `robots.txt`, a dynamic `sitemap.xml`, canonical URLs, meta
+  descriptions, and Open Graph/Twitter Card tags throughout
 - **Same tech stack as Ham Net Tracker** — FastAPI + SQLAlchemy + PostgreSQL,
   same deployment patterns (systemd + Apache), so operators of both projects
   share familiar tooling
@@ -93,9 +96,12 @@ cp .env.example .env
 nano .env
 ```
 
-Set `DATABASE_URL`, `ADMIN_TOKEN`, `SESSION_SECRET_KEY`, and optionally `PORT`
-and `APP_BASE_URL`. Keep `SESSION_COOKIE_SECURE=true` in production (behind
-TLS); set it to `false` only for local HTTP development.
+Set `DATABASE_URL`, `ADMIN_TOKEN`, `SESSION_SECRET_KEY`, and `PORT`. Keep
+`SESSION_COOKIE_SECURE=true` in production (behind TLS); set it to `false`
+only for local HTTP development. **Also set `APP_BASE_URL`** (e.g.
+`https://nets.example.com`) — it's used for canonical URLs, `sitemap.xml`,
+and Open Graph tags; without it they fall back to the request's own URL,
+which can report `http://` instead of `https://` behind a reverse proxy.
 
 ### 5. Initialize the schema
 
@@ -177,6 +183,14 @@ Interactive docs are available at `/docs` (Swagger UI) when the service is runni
 | `GET` | `/nets` | List/search published nets |
 | `GET` | `/nets/{id}` | Get a single net by ID |
 | `GET` | `/directory` | Alias for `GET /nets` |
+| `GET` | `/robots.txt` | Crawler rules |
+| `GET` | `/sitemap.xml` | Sitemap of `/`, `/nets`, and every published net |
+
+A browser hitting `/`, `/nets`, or `/nets/{id}` gets a server-rendered HTML
+page (with its own `<title>`, meta description, canonical URL, and Open
+Graph/Twitter Card tags) instead of raw JSON — same content-negotiation
+pattern as the rest of the site: send `Accept: application/json` for the API
+response instead.
 
 **Query parameters for `GET /nets`:**
 

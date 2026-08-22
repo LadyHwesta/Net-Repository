@@ -114,3 +114,61 @@ def test_not_found_renders_html_page_for_browsers(client):
     r = client.get("/nets/999", headers={"Accept": "text/html"})
     assert r.status_code == 404
     assert "text/html" in r.headers["content-type"]
+
+
+def test_net_detail_html_renders_for_browsers(client, db):
+    net = make_published_net(db, name="Monday Night Net")
+    r = client.get(f"/nets/{net.id}", headers={"Accept": "text/html"})
+    assert r.status_code == 200
+    assert "text/html" in r.headers["content-type"]
+    assert "Monday Night Net" in r.text
+    assert "146.520 MHz" in r.text
+
+
+def test_net_detail_json_unaffected(client, db):
+    net = make_published_net(db)
+    r = client.get(f"/nets/{net.id}")
+    assert r.status_code == 200
+    assert r.json()["id"] == net.id
+
+
+def test_robots_txt(client):
+    r = client.get("/robots.txt")
+    assert r.status_code == 200
+    assert "text/plain" in r.headers["content-type"]
+    assert "Disallow: /admin" in r.text
+    assert "Sitemap:" in r.text
+    assert "/sitemap.xml" in r.text
+
+
+def test_sitemap_includes_static_and_net_pages(client, db):
+    net = make_published_net(db, name="Monday Night Net")
+    r = client.get("/sitemap.xml")
+    assert r.status_code == 200
+    assert "application/xml" in r.headers["content-type"]
+    assert "<loc>" in r.text
+    assert "/nets</loc>" in r.text
+    assert f"/nets/{net.id}</loc>" in r.text
+
+
+def test_sitemap_excludes_unpublished_nets(client, db):
+    db.add(Net(name="Pending Net", net_type="ham", status="pending"))
+    db.commit()
+    r = client.get("/sitemap.xml")
+    assert "Pending" not in r.text
+
+
+def test_index_and_directory_pages_carry_seo_tags(client, db):
+    make_published_net(db)
+    for path in ("/", "/nets"):
+        r = client.get(path, headers={"Accept": "text/html"})
+        assert 'name="description"' in r.text
+        assert 'rel="canonical"' in r.text
+        assert 'property="og:title"' in r.text
+        assert 'property="og:image"' in r.text
+        assert 'name="twitter:card"' in r.text
+
+
+def test_admin_pages_are_noindex(client):
+    r = client.get("/admin/login")
+    assert 'name="robots" content="noindex' in r.text
