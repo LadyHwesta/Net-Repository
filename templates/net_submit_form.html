@@ -1,0 +1,210 @@
+{% extends "base.html" %}
+{% block title %}Submit a Net — Net Repository{% endblock %}
+{% block meta_description %}Add your amateur radio or GMRS net to the directory — no Netcontrol-Online integration required. Submissions are reviewed before publishing.{% endblock %}
+{% block extra_head %}
+<style>
+  .submit-form {
+    max-width: 640px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.1rem;
+  }
+  .submit-form fieldset {
+    border: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .submit-form legend {
+    font-weight: 700;
+    font-size: 0.85rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    padding: 0;
+    margin-bottom: 0.35rem;
+  }
+  .field { display: flex; flex-direction: column; gap: 0.3rem; }
+  .field label { font-size: 0.85rem; font-weight: 600; }
+  .field .hint { font-size: 0.78rem; color: var(--muted); font-weight: 400; }
+  .submit-form input[type=text], .submit-form input[type=url],
+  .submit-form input[type=time], .submit-form select, .submit-form textarea {
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 0.9rem;
+    font-family: inherit;
+  }
+  .submit-form textarea { resize: vertical; min-height: 4.5rem; }
+  .row { display: flex; gap: 0.75rem; flex-wrap: wrap; }
+  .row .field { flex: 1; min-width: 10rem; }
+  .radio-group, .checkbox-field { display: flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; }
+  .radio-group label { display: flex; align-items: center; gap: 0.3rem; font-weight: 400; margin-right: 1rem; }
+  .schedule-slot {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    padding: 0.6rem;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+  }
+  .schedule-slot .field { min-width: 8rem; }
+  .honeypot { position: absolute; left: -9999px; top: -9999px; }
+  .submit-form button {
+    align-self: flex-start;
+    padding: 0.6rem 1.3rem;
+    border: none;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #fff;
+    font-weight: 700;
+    font-size: 0.95rem;
+    cursor: pointer;
+  }
+  .submit-form button:hover { filter: brightness(1.08); }
+  .form-banner {
+    padding: 0.75rem 1rem;
+    border-radius: 8px;
+    font-size: 0.9rem;
+    max-width: 640px;
+  }
+  .form-banner.success { background: color-mix(in srgb, var(--accent-2) 15%, transparent); color: var(--accent-2); }
+  .form-banner.error { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
+</style>
+{% endblock %}
+{% block content %}
+<h2>Submit a Net</h2>
+<p class="net-meta" style="margin-top:-0.5rem; margin-bottom:1rem;">
+  Don't run Netcontrol-Online? Add your net here directly — it'll be reviewed
+  by an admin before it appears in the directory.
+</p>
+
+{% if submitted %}
+<div class="form-banner success">Thanks! Your submission is in the queue for admin review.</div>
+{% endif %}
+{% if error %}
+<div class="form-banner error">{{ error }}</div>
+{% endif %}
+
+<form class="submit-form" method="post" action="/nets/new">
+  <fieldset>
+    <legend>Net details</legend>
+    <div class="field">
+      <label for="name">Net name *</label>
+      <input type="text" id="name" name="name" maxlength="200" required value="{{ values.get('name', '') }}">
+    </div>
+    <div class="field">
+      <label>Type</label>
+      <div class="radio-group">
+        <label><input type="radio" name="net_type" value="ham" {% if values.get('net_type', 'ham') == 'ham' %}checked{% endif %}> Ham</label>
+        <label><input type="radio" name="net_type" value="gmrs" {% if values.get('net_type') == 'gmrs' %}checked{% endif %}> GMRS</label>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="frequency">Frequency</label>
+        <input type="text" id="frequency" name="frequency" placeholder="146.520 MHz" maxlength="30" value="{{ values.get('frequency', '') }}">
+      </div>
+      <div class="field">
+        <label for="band">Band</label>
+        <input type="text" id="band" name="band" placeholder="2m" maxlength="20" value="{{ values.get('band', '') }}">
+      </div>
+      <div class="field">
+        <label for="mode">Mode</label>
+        <input type="text" id="mode" name="mode" placeholder="FM" maxlength="20" value="{{ values.get('mode', '') }}">
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="ctcss_tone">CTCSS/PL tone</label>
+        <input type="text" id="ctcss_tone" name="ctcss_tone" placeholder="100.0" maxlength="10" value="{{ values.get('ctcss_tone', '') }}">
+      </div>
+      <div class="field">
+        <label for="dmr_talkgroup">DMR talkgroup</label>
+        <input type="text" id="dmr_talkgroup" name="dmr_talkgroup" maxlength="20" value="{{ values.get('dmr_talkgroup', '') }}">
+      </div>
+    </div>
+    <div class="field">
+      <label for="description">Description</label>
+      <textarea id="description" name="description">{{ values.get('description', '') }}</textarea>
+    </div>
+    <div class="checkbox-field">
+      <input type="checkbox" id="is_ares" name="is_ares" value="true" {% if values.get('is_ares') %}checked{% endif %}>
+      <label for="is_ares">ARES/ACES affiliated</label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Location &amp; contact</legend>
+    <div class="row">
+      <div class="field">
+        <label for="region">Region</label>
+        <input type="text" id="region" name="region" placeholder="Pacific Northwest" maxlength="200" value="{{ values.get('region', '') }}">
+      </div>
+      <div class="field">
+        <label for="state">State</label>
+        <input type="text" id="state" name="state" maxlength="50" value="{{ values.get('state', '') }}">
+      </div>
+      <div class="field">
+        <label for="country">Country</label>
+        <input type="text" id="country" name="country" maxlength="10" value="{{ values.get('country', 'US') }}">
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="website">Website</label>
+        <input type="url" id="website" name="website" placeholder="https://example.club" maxlength="500" value="{{ values.get('website', '') }}">
+      </div>
+      <div class="field">
+        <label for="contact_callsign">Net manager callsign</label>
+        <input type="text" id="contact_callsign" name="contact_callsign" maxlength="12" value="{{ values.get('contact_callsign', '') }}">
+      </div>
+      <div class="field">
+        <label for="submitted_by_callsign">Your callsign <span class="hint">(recommended)</span></label>
+        <input type="text" id="submitted_by_callsign" name="submitted_by_callsign" maxlength="12" value="{{ values.get('submitted_by_callsign', '') }}">
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Schedule <span class="hint" style="text-transform:none; letter-spacing:normal;">(up to 3 recurring times)</span></legend>
+    {% for n in [1, 2, 3] %}
+    <div class="schedule-slot">
+      <div class="field">
+        <label for="day{{ n }}">Day</label>
+        <select id="day{{ n }}" name="day{{ n }}">
+          <option value="" {% if not values.get('day' ~ n) %}selected{% endif %}>—</option>
+          {% for i, d in [(0,"Monday"),(1,"Tuesday"),(2,"Wednesday"),(3,"Thursday"),(4,"Friday"),(5,"Saturday"),(6,"Sunday")] %}
+          <option value="{{ i }}" {% if values.get('day' ~ n) == i|string %}selected{% endif %}>{{ d }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="time{{ n }}">Time (local)</label>
+        <input type="time" id="time{{ n }}" name="time{{ n }}" value="{{ values.get('time' ~ n, '') }}">
+      </div>
+      <div class="field">
+        <label for="tz{{ n }}">Timezone</label>
+        <input type="text" id="tz{{ n }}" name="tz{{ n }}" placeholder="America/Los_Angeles" value="{{ values.get('tz' ~ n, 'UTC') }}">
+      </div>
+    </div>
+    {% endfor %}
+  </fieldset>
+
+  <div class="honeypot" aria-hidden="true">
+    <label for="website_confirm">Leave this field blank</label>
+    <input type="text" id="website_confirm" name="website_confirm" tabindex="-1" autocomplete="off">
+  </div>
+
+  <button type="submit">Submit for review</button>
+</form>
+{% endblock %}

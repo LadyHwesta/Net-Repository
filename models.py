@@ -39,10 +39,17 @@ class Net(Base):
     contact_callsign = Column(String(12), nullable=True)           # net manager / point of contact
     is_ares = Column(Boolean, default=False, nullable=False)       # ARES/ACES affiliated
 
+    # Netcontrol-Online integration flag: self-reported via an API submission
+    # (netcontrol_online_claimed), but only shown publicly once an admin
+    # verifies it (is_netcontrol_online). Never settable from a submitted
+    # payload directly — see approve_submission/apply_net_update in main.py.
+    netcontrol_online_claimed = Column(Boolean, default=False, nullable=False)
+    is_netcontrol_online = Column(Boolean, default=False, nullable=False)
+
     # Provenance — where this entry came from
     submitted_by_callsign = Column(String(12), nullable=True)      # callsign of the submitter
-    source = Column(String(30), nullable=False, default="manual")  # 'manual' | 'ham_net_tracker' | 'import'
-    source_instance_url = Column(String(500), nullable=True)       # URL of submitting Ham Net Tracker instance
+    source = Column(String(30), nullable=False, default="manual")  # 'manual' | 'netcontrol_online' | 'import'
+    source_instance_url = Column(String(500), nullable=True)       # URL of submitting Netcontrol-Online instance
     source_net_id = Column(Integer, nullable=True)                 # net ID in the source system (for dedup)
 
     # Moderation
@@ -122,7 +129,7 @@ class NetSession(Base):
 
 class ApiKey(Base):
     """
-    Long-lived API keys issued to trusted submitters (e.g. Ham Net Tracker instances).
+    Long-lived API keys issued to trusted submitters (e.g. Netcontrol-Online instances).
     Stored as SHA-256 hashes; raw value shown only at creation.
     Keys use the prefix 'nr_'.
     """
@@ -132,7 +139,7 @@ class ApiKey(Base):
     name = Column(String(100), nullable=False)              # human label, e.g. "W7XYZ's Net Tracker"
     key_hash = Column(String(64), nullable=False, unique=True)  # SHA-256 hex of the raw token
     contact_callsign = Column(String(12), nullable=True)    # callsign of key owner
-    instance_url = Column(String(500), nullable=True)       # URL of the Ham Net Tracker instance
+    instance_url = Column(String(500), nullable=True)       # URL of the Netcontrol-Online instance
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_used_at = Column(DateTime(timezone=True), nullable=True)

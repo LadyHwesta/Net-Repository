@@ -32,6 +32,7 @@
     <div class="net-badges">
       <span class="pill {{ 'pill-ham' if net.net_type == 'ham' else 'pill-gmrs' }}">{{ net.net_type }}</span>
       {% if net.is_ares %}<span class="pill pill-ares">ARES</span>{% endif %}
+      {% if net.is_netcontrol_online %}<span class="pill pill-nco">netcontrol-online</span>{% endif %}
     </div>
   </div>
 

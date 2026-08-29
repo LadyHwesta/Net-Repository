@@ -1,7 +1,7 @@
 # Net Repository
 
 A central, community-maintained directory of amateur radio and GMRS nets.  
-Companion project to [Ham Net Tracker](https://github.com/LadyHwesta/ham-net-tracker).
+Companion project to [Netcontrol-Online](https://github.com/LadyHwesta/netcontrol-online).
 
 ![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)
 
@@ -12,11 +12,11 @@ Companion project to [Ham Net Tracker](https://github.com/LadyHwesta/ham-net-tra
 Net Repository is a lightweight FastAPI service that maintains a curated public
 database of amateur radio and GMRS nets — their frequencies, schedules, modes,
 and geographic coverage. It provides a public read API that any tool (including
-Ham Net Tracker) can query to discover known nets, and a submission API that
+Netcontrol-Online) can query to discover known nets, and a submission API that
 allows trusted instances to contribute net listings for moderation.
 
-This is the missing piece from Ham Net Tracker's
-[issue #8](https://github.com/LadyHwesta/ham-net-tracker/issues/8): a
+This is the missing piece from Netcontrol-Online's
+[issue #8](https://github.com/LadyHwesta/netcontrol-online/issues/8): a
 community-run, API-accessible net directory that other tools can publish to
 and consume.
 
@@ -25,8 +25,14 @@ and consume.
 ## Features
 
 - **Public directory** — browse and search published nets with no login required
-- **Submission API** — Ham Net Tracker (or any trusted tool) can submit nets
+- **Manual submissions** — anyone can add their net via a public form
+  (`/nets/new`), no Netcontrol-Online integration or API key required; enters
+  the same moderation queue as an API submission
+- **Submission API** — Netcontrol-Online (or any trusted tool) can submit nets
   via a long-lived API key; submissions enter a moderation queue before publish
+- **Verified Netcontrol-Online badge** — an API submitter can claim its net
+  runs on Netcontrol-Online, but the badge only shows once an admin verifies
+  the claim
 - **Admin moderation** — approve, reject, or edit submissions; retire stale entries
 - **Duplicate prevention** — submissions from the same source instance + net ID
   update the existing net instead of creating a duplicate
@@ -44,7 +50,7 @@ and consume.
 - **SEO** — every published net has its own crawlable page (`/nets/{id}`),
   with `robots.txt`, a dynamic `sitemap.xml`, canonical URLs, meta
   descriptions, and Open Graph/Twitter Card tags throughout
-- **Same tech stack as Ham Net Tracker** — FastAPI + SQLAlchemy + PostgreSQL,
+- **Same tech stack as Netcontrol-Online** — FastAPI + SQLAlchemy + PostgreSQL,
   same deployment patterns (systemd + Apache), so operators of both projects
   share familiar tooling
 
@@ -185,6 +191,8 @@ Interactive docs are available at `/docs` (Swagger UI) when the service is runni
 | `GET` | `/directory` | Alias for `GET /nets` |
 | `GET` | `/robots.txt` | Crawler rules |
 | `GET` | `/sitemap.xml` | Sitemap of `/`, `/nets`, and every published net |
+| `GET` | `/nets/new` | Manual net submission form |
+| `POST` | `/nets/new` | Submit the manual form |
 
 A browser hitting `/`, `/nets`, or `/nets/{id}` gets a server-rendered HTML
 page (with its own `<title>`, meta description, canonical URL, and Open
@@ -204,6 +212,16 @@ response instead.
 | `is_ares` | bool | Filter ARES/ACES nets |
 | `skip` | int | Pagination offset (default 0) |
 | `limit` | int | Page size, 1–200 (default 50) |
+
+### Manual Net Submission (no authentication)
+
+`GET /nets/new` shows a public form for anyone to add their net — no
+Netcontrol-Online integration or API key needed. `POST /nets/new` accepts
+the standard form submission (name, type, frequency, up to 3 recurring
+schedule slots, etc.) and enters the same moderation queue as an API
+submission; once approved it publishes with `source: "manual"`. There's no
+way to set `claims_netcontrol_online` through this form — that's API-only
+(see below).
 
 ### Submission Endpoint (API key required)
 
@@ -232,6 +250,7 @@ Content-Type: application/json
   "is_ares": false,
   "submitted_by_callsign": "W7XYZ",
   "source_net_id": 12,
+  "claims_netcontrol_online": true,
   "schedules": [
     { "day_of_week": 0, "start_time": "19:30", "timezone": "America/Los_Angeles" }
   ]
@@ -241,6 +260,11 @@ Content-Type: application/json
 `source_net_id` is the net's ID in the submitting system, used to match this
 submission against anything already sent from the same source. Returns
 `202 Accepted` with a `submission_id` for tracking.
+
+`claims_netcontrol_online` is optional (default `false`) and only meaningful
+here — the public manual form (below) has no way to set it. A `true` claim
+doesn't show a badge by itself: an admin has to verify it first (see
+[Admin Endpoints — JSON API](#admin-endpoints--json-api)).
 
 **Re-submitting the same `source_net_id`** (e.g. after editing a net's
 schedule or frequency) behaves differently depending on where it is:
@@ -287,7 +311,7 @@ POST /keys/request
 Content-Type: application/json
 
 {
-  "name": "My Ham Net Tracker Instance",
+  "name": "My Netcontrol-Online Instance",
   "contact_callsign": "W7XYZ",
   "instance_url": "https://mytracker.example.com",
   "request_notes": "Would like to publish nets from our club."
@@ -321,6 +345,9 @@ All admin JSON endpoints require `Authorization: Bearer <ADMIN_TOKEN>`.
 | `PATCH` | `/admin/nets/{id}` | Edit a published net |
 | `DELETE` | `/admin/nets/{id}` | Retire a net (soft-delete) |
 | `GET` | `/admin/nets/{id}/sessions` | List a net's raw logged sessions |
+| `GET` | `/admin/nets/netcontrol-online-claims` | Nets claiming Netcontrol-Online, unverified |
+| `POST` | `/admin/nets/{id}/verify-netcontrol-online` | Verify the claim (shows the badge) |
+| `POST` | `/admin/nets/{id}/dismiss-netcontrol-online-claim` | Reject the claim |
 | `GET` | `/admin/keys` | List API keys |
 | `POST` | `/admin/keys` | Create a new API key directly |
 | `DELETE` | `/admin/keys/{id}` | Revoke an API key |
@@ -339,29 +366,34 @@ Session-cookie login, separate from `ADMIN_TOKEN` — see
 | `GET` | `/admin/login` | Login form |
 | `POST` | `/admin/login` | Authenticate |
 | `POST` | `/admin/logout` | Clear session |
-| `GET` | `/admin` | Pending key-request dashboard |
-| `POST` | `/admin/ui/key-requests/{id}/approve` | Approve (from dashboard) |
-| `POST` | `/admin/ui/key-requests/{id}/reject` | Reject (from dashboard) |
+| `GET` | `/admin` | Dashboard: submissions, Netcontrol-Online claims, key requests, API keys |
+| `POST` | `/admin/ui/submissions/{id}/approve` | Approve a submission (from dashboard) |
+| `POST` | `/admin/ui/submissions/{id}/reject` | Reject a submission (from dashboard) |
+| `POST` | `/admin/ui/nets/{id}/verify-netcontrol-online` | Verify a claim (from dashboard) |
+| `POST` | `/admin/ui/nets/{id}/dismiss-netcontrol-online-claim` | Reject a claim (from dashboard) |
+| `POST` | `/admin/ui/key-requests/{id}/approve` | Approve a key request (from dashboard) |
+| `POST` | `/admin/ui/key-requests/{id}/reject` | Reject a key request (from dashboard) |
+| `POST` | `/admin/ui/keys/{id}/revoke` | Revoke an API key (from dashboard) |
 
 ---
 
-## Ham Net Tracker Integration
+## Netcontrol-Online Integration
 
-Net Repository is designed to work alongside Ham Net Tracker. The integration
+Net Repository is designed to work alongside Netcontrol-Online. The integration
 has two directions:
 
-**Ham Net Tracker → Net Repository (publish):**  
-When a net owner checks "List in Public Net Directory" in Ham Net Tracker, the
+**Netcontrol-Online → Net Repository (publish):**  
+When a net owner checks "List in Public Net Directory" in Netcontrol-Online, the
 app can optionally submit that net to Net Repository via `POST /nets/submit`.
-This requires a Net Repository API key configured in Ham Net Tracker's `.env`.
+This requires a Net Repository API key configured in Netcontrol-Online's `.env`.
 
-**Net Repository → Ham Net Tracker (discover):**  
-When creating a new net, Ham Net Tracker can query `GET /nets` to let the
+**Net Repository → Netcontrol-Online (discover):**  
+When creating a new net, Netcontrol-Online can query `GET /nets` to let the
 operator find and import an existing listing rather than typing everything from
 scratch.
 
 Both integration hooks are tracked in
-[Ham Net Tracker issue #8](https://github.com/LadyHwesta/ham-net-tracker/issues/8).
+[Netcontrol-Online issue #8](https://github.com/LadyHwesta/netcontrol-online/issues/8).
 
 ---
 
@@ -450,4 +482,4 @@ GNU General Public License v3.0 — see [LICENSE](LICENSE) for the full text.
 
 ## 73
 
-Built for the ham radio community as a companion to Ham Net Tracker.
+Built for the ham radio community as a companion to Netcontrol-Online.

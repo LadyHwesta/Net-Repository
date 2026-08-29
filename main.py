@@ -10,6 +10,8 @@ Endpoints:
     GET  /directory                Public directory (same as GET /nets, HTML-friendly alias)
     GET  /robots.txt               Crawler rules (disallows /admin, /docs, /redoc)
     GET  /sitemap.xml              Sitemap of / , /nets, and every published net
+    GET  /nets/new                 Manual net submission form (no API key needed)
+    POST /nets/new                 Submit the manual form (enters moderation queue)
     POST /keys/request             Request an API key (enters admin review queue)
     GET  /keys/request/status      Poll a key request; returns the key once approved
 
@@ -34,17 +36,23 @@ Endpoints:
     PATCH /admin/nets/{id}         Edit a published net directly
     DELETE /admin/nets/{id}        Retire (soft-delete) a net
     GET  /admin/nets/{id}/sessions List a net's raw logged sessions
+    GET  /admin/nets/netcontrol-online-claims  Nets claiming Netcontrol-Online, unverified
+    POST /admin/nets/{id}/verify-netcontrol-online   Verify the claim (shows the badge)
+    POST /admin/nets/{id}/dismiss-netcontrol-online-claim  Reject the claim
 
   Admin — browser UI (session login, separate from ADMIN_TOKEN):
     GET  /admin/login              Login form
     POST /admin/login              Authenticate, sets session cookie
     POST /admin/logout             Clear session
-    GET  /admin                    Dashboard: pending submissions, key requests, API keys
+    GET  /admin                    Dashboard: pending submissions, key requests,
+                                    API keys, unverified Netcontrol-Online claims
     POST /admin/ui/submissions/{id}/approve   Approve a submission (from dashboard)
     POST /admin/ui/submissions/{id}/reject    Reject a submission (from dashboard)
     POST /admin/ui/key-requests/{id}/approve  Approve a key request (from dashboard)
     POST /admin/ui/key-requests/{id}/reject   Reject a key request (from dashboard)
     POST /admin/ui/keys/{id}/revoke           Revoke an API key (from dashboard)
+    POST /admin/ui/nets/{id}/verify-netcontrol-online   Verify a claim (from dashboard)
+    POST /admin/ui/nets/{id}/dismiss-netcontrol-online-claim  Reject a claim (from dashboard)
 """
 
 import hashlib
@@ -61,7 +69,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
@@ -285,6 +293,7 @@ class NetIn(BaseModel):
     submitted_by_callsign: Optional[str] = Field(default=None, max_length=12)
     source_net_id: Optional[int] = None   # ID in the submitting system
     schedules: List[ScheduleIn] = []
+    claims_netcontrol_online: bool = False  # self-reported; requires admin verification to display
 
 
 class NetOut(BaseModel):
@@ -303,6 +312,7 @@ class NetOut(BaseModel):
     website: Optional[str]
     contact_callsign: Optional[str]
     is_ares: bool
+    is_netcontrol_online: bool
     submitted_by_callsign: Optional[str]
     source: str
     source_instance_url: Optional[str]
@@ -521,6 +531,118 @@ def list_nets(
     return [NetOut.model_validate(n) for n in nets]
 
 
+# ---------------------------------------------------------------------------
+# Public net submission form (no API key — for operators not running
+# Netcontrol-Online). Registered before /nets/{net_id}: Starlette matches
+# routes in registration order and {net_id}'s `int` type hint only validates
+# after a route already matched (it isn't a path-level converter), so "new"
+# would otherwise be captured by get_net() and 422 on the int conversion.
+# ---------------------------------------------------------------------------
+
+@app.get("/nets/new", tags=["public"], include_in_schema=False)
+def new_net_form(request: Request):
+    return templates.TemplateResponse(request, "net_submit_form.html", {
+        "submitted": request.query_params.get("submitted") == "1",
+        "error": None,
+        "values": {},
+        **seo_context(request),
+    })
+
+
+@app.post("/nets/new", tags=["public"], include_in_schema=False)
+@limiter.limit("5/hour")
+def create_net_submission(
+    request: Request,
+    name: str = Form(...),
+    net_type: str = Form(default="ham"),
+    frequency: str = Form(default=""),
+    band: str = Form(default=""),
+    mode: str = Form(default=""),
+    ctcss_tone: str = Form(default=""),
+    dmr_talkgroup: str = Form(default=""),
+    description: str = Form(default=""),
+    region: str = Form(default=""),
+    state: str = Form(default=""),
+    country: str = Form(default="US"),
+    website: str = Form(default=""),
+    contact_callsign: str = Form(default=""),
+    submitted_by_callsign: str = Form(default=""),
+    is_ares: bool = Form(default=False),
+    day1: str = Form(default=""), time1: str = Form(default=""), tz1: str = Form(default="UTC"),
+    day2: str = Form(default=""), time2: str = Form(default=""), tz2: str = Form(default="UTC"),
+    day3: str = Form(default=""), time3: str = Form(default=""), tz3: str = Form(default="UTC"),
+    website_confirm: str = Form(default=""),  # honeypot — hidden from real users via CSS/ARIA
+    db: Session = Depends(get_db),
+):
+    """
+    Public manual net submission — no API key needed. Enters the same
+    moderation queue as an API submission (source ends up 'manual' on
+    approval, since there's no source_instance_url). Never accepts a
+    Netcontrol-Online claim — that's API-only, see NetIn.
+    """
+    form_values = {
+        "name": name, "net_type": net_type, "frequency": frequency, "band": band,
+        "mode": mode, "ctcss_tone": ctcss_tone, "dmr_talkgroup": dmr_talkgroup,
+        "description": description, "region": region, "state": state, "country": country,
+        "website": website, "contact_callsign": contact_callsign,
+        "submitted_by_callsign": submitted_by_callsign, "is_ares": is_ares,
+        "day1": day1, "time1": time1, "tz1": tz1,
+        "day2": day2, "time2": time2, "tz2": tz2,
+        "day3": day3, "time3": time3, "tz3": tz3,
+    }
+
+    if website_confirm.strip():
+        # Honeypot tripped — behave exactly like success, but persist nothing,
+        # so the bot doesn't learn what gave it away.
+        return RedirectResponse("/nets/new?submitted=1", status_code=303)
+
+    try:
+        schedules = []
+        for day, time_, tz in ((day1, time1, tz1), (day2, time2, tz2), (day3, time3, tz3)):
+            if day and time_:
+                schedules.append({"day_of_week": int(day), "start_time": time_, "timezone": tz or "UTC"})
+
+        payload = NetIn(
+            name=name,
+            net_type=net_type,
+            frequency=frequency or None,
+            band=band or None,
+            mode=mode or None,
+            ctcss_tone=ctcss_tone or None,
+            dmr_talkgroup=dmr_talkgroup or None,
+            description=description or None,
+            region=region or None,
+            state=state or None,
+            country=country or "US",
+            website=website or None,
+            contact_callsign=contact_callsign or None,
+            submitted_by_callsign=submitted_by_callsign or None,
+            is_ares=is_ares,
+            schedules=schedules,
+        )
+    except (ValueError, ValidationError):
+        return templates.TemplateResponse(
+            request, "net_submit_form.html",
+            {
+                "submitted": False,
+                "error": "Please check the highlighted fields and try again.",
+                "values": form_values,
+                **seo_context(request),
+            },
+            status_code=422,
+        )
+
+    submission = Submission(
+        submitted_payload=payload.model_dump_json(),
+        submitted_by_callsign=payload.submitted_by_callsign,
+        status="pending",
+    )
+    db.add(submission)
+    db.commit()
+
+    return RedirectResponse("/nets/new?submitted=1", status_code=303)
+
+
 @app.get("/nets/{net_id}", response_model=NetOut, tags=["public"])
 @limiter.limit("60/minute")
 def get_net(request: Request, net_id: int, db: Session = Depends(get_db)):
@@ -570,6 +692,7 @@ def sitemap_xml(request: Request, db: Session = Depends(get_db)):
     entries = [
         (f"{base}/", None, "weekly", "1.0"),
         (f"{base}/nets", None, "daily", "0.9"),
+        (f"{base}/nets/new", None, "monthly", "0.5"),
     ]
     for net in nets:
         lastmod = net.updated_at or net.published_at or net.created_at
@@ -875,6 +998,9 @@ def apply_net_update(db: Session, net: Net, data: dict) -> None:
         if hasattr(Net, k) and k not in _SUBMISSION_OVERRIDE_FIELDS:
             setattr(net, k, v)
 
+    # Self-reported claim only — never touches the admin-verified is_netcontrol_online.
+    net.netcontrol_online_claimed = data.get("claims_netcontrol_online", False)
+
     # Explicit delete-then-flush-then-insert: reassigning net.schedules and
     # relying on the ORM's cascade ordering can insert a new row before the
     # old one is deleted, tripping the (net_id, day_of_week, start_time,
@@ -906,7 +1032,7 @@ def approve_submission(db: Session, sub: Submission, reviewer: str, notes: Optio
 
     net = Net(
         **{k: v for k, v in data.items() if hasattr(Net, k) and k not in _SUBMISSION_OVERRIDE_FIELDS},
-        source="ham_net_tracker" if sub.source_instance_url else "manual",
+        source="netcontrol_online" if sub.source_instance_url else "manual",
         source_instance_url=sub.source_instance_url,
         source_net_id=sub.source_net_id,
         status="published",
@@ -914,6 +1040,9 @@ def approve_submission(db: Session, sub: Submission, reviewer: str, notes: Optio
         reviewed_at=now,
         published_at=now,
     )
+    # Self-reported claim only — never touches the admin-verified is_netcontrol_online.
+    net.netcontrol_online_claimed = data.get("claims_netcontrol_online", False)
+
     db.add(net)
     db.flush()
 
@@ -1038,6 +1167,52 @@ def admin_list_net_sessions(
         .all()
     )
     return [NetSessionOut.model_validate(s) for s in sessions]
+
+
+@app.get("/admin/nets/netcontrol-online-claims", response_model=List[NetOut], tags=["admin"])
+def admin_list_netcontrol_online_claims(
+    db: Session = Depends(get_db),
+    _: None = Depends(require_admin),
+):
+    """Published nets that claim Netcontrol-Online but haven't been verified yet."""
+    nets = (
+        db.query(Net)
+        .filter_by(status="published", netcontrol_online_claimed=True, is_netcontrol_online=False)
+        .order_by(Net.name)
+        .all()
+    )
+    return [NetOut.model_validate(n) for n in nets]
+
+
+@app.post("/admin/nets/{net_id}/verify-netcontrol-online", tags=["admin"])
+def admin_verify_netcontrol_online(
+    net_id: int,
+    db: Session = Depends(get_db),
+    _: None = Depends(require_admin),
+):
+    """Verify a net's Netcontrol-Online claim — this is what makes the badge show publicly."""
+    net = db.query(Net).filter_by(id=net_id).first()
+    if not net:
+        raise HTTPException(status_code=404, detail="Net not found.")
+    net.is_netcontrol_online = True
+    db.commit()
+    return {"message": f"Net '{net.name}' (id={net_id}) verified as Netcontrol-Online."}
+
+
+@app.post("/admin/nets/{net_id}/dismiss-netcontrol-online-claim", tags=["admin"])
+def admin_dismiss_netcontrol_online_claim(
+    net_id: int,
+    db: Session = Depends(get_db),
+    _: None = Depends(require_admin),
+):
+    """Reject a Netcontrol-Online claim (e.g. mistaken or stale) — clears both flags."""
+    net = db.query(Net).filter_by(id=net_id).first()
+    if not net:
+        raise HTTPException(status_code=404, detail="Net not found.")
+    net.netcontrol_online_claimed = False
+    net.is_netcontrol_online = False
+    db.commit()
+    return {"message": f"Netcontrol-Online claim dismissed for net '{net.name}' (id={net_id})."}
 
 
 # ---------------------------------------------------------------------------
@@ -1224,11 +1399,18 @@ def admin_dashboard(request: Request, db: Session = Depends(get_db)):
         .all()
     )
     submissions = [{"sub": sub, "payload": json.loads(sub.submitted_payload)} for sub in pending_subs]
+    nco_claims = (
+        db.query(Net)
+        .filter_by(status="published", netcontrol_online_claimed=True, is_netcontrol_online=False)
+        .order_by(Net.name)
+        .all()
+    )
     return templates.TemplateResponse(request, "admin_dashboard.html", {
         "username": username,
         "requests": reqs,
         "keys": keys,
         "submissions": submissions,
+        "nco_claims": nco_claims,
         **seo_context(request),
     })
 
@@ -1281,6 +1463,31 @@ def admin_ui_revoke_key(request: Request, key_id: int, db: Session = Depends(get
     key = db.query(ApiKey).filter_by(id=key_id).first()
     if key:
         key.is_active = False
+        db.commit()
+    return RedirectResponse("/admin", status_code=303)
+
+
+@app.post("/admin/ui/nets/{net_id}/verify-netcontrol-online", tags=["admin-ui"])
+def admin_ui_verify_netcontrol_online(request: Request, net_id: int, db: Session = Depends(get_db)):
+    username = get_current_admin_username(request)
+    if not username:
+        return RedirectResponse("/admin/login", status_code=303)
+    net = db.query(Net).filter_by(id=net_id).first()
+    if net:
+        net.is_netcontrol_online = True
+        db.commit()
+    return RedirectResponse("/admin", status_code=303)
+
+
+@app.post("/admin/ui/nets/{net_id}/dismiss-netcontrol-online-claim", tags=["admin-ui"])
+def admin_ui_dismiss_netcontrol_online_claim(request: Request, net_id: int, db: Session = Depends(get_db)):
+    username = get_current_admin_username(request)
+    if not username:
+        return RedirectResponse("/admin/login", status_code=303)
+    net = db.query(Net).filter_by(id=net_id).first()
+    if net:
+        net.netcontrol_online_claimed = False
+        net.is_netcontrol_online = False
         db.commit()
     return RedirectResponse("/admin", status_code=303)
 

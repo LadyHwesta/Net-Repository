@@ -26,6 +26,7 @@
 {% endblock %}
 {% block content %}
 <h2>Net Directory</h2>
+<p class="net-meta" style="margin-top:-0.5rem;">Don't see your net? <a href="/nets/new">Submit it here</a>.</p>
 
 <form class="filters" method="get" action="/nets">
   <input type="text" name="q" placeholder="Search name, description, region" value="{{ q or '' }}">
@@ -48,6 +49,7 @@
       <div class="net-badges">
         <span class="pill {{ 'pill-ham' if net.net_type == 'ham' else 'pill-gmrs' }}">{{ net.net_type }}</span>
         {% if net.is_ares %}<span class="pill pill-ares">ARES</span>{% endif %}
+        {% if net.is_netcontrol_online %}<span class="pill pill-nco">netcontrol-online</span>{% endif %}
       </div>
     </div>
 
@@ -93,8 +95,9 @@
   </svg>
   <p>
     No signal yet — this directory is brand new and no nets have been published.
-    Check back soon, or if you run a trusted instance (like Ham Net Tracker) with a
-    Net Repository API key, see the <a href="/docs">API docs</a> for how to submit one.
+    <a href="/nets/new">Submit your net directly</a> — no Netcontrol-Online
+    integration required — or, if you run a trusted instance, see the
+    <a href="/docs">API docs</a> for how to submit via API.
   </p>
 </div>
 {% endif %}

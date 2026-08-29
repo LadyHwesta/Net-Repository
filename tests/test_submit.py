@@ -215,3 +215,104 @@ def test_admin_can_list_net_sessions(client, db):
     assert r.status_code == 200
     assert len(r.json()) == 1
     assert r.json()[0]["checkin_count"] == 6
+
+
+def test_published_nets_use_netcontrol_online_source(client, db):
+    """Confirms the Ham Net Tracker -> Netcontrol-Online source rename."""
+    raw = make_api_key(db)
+    publish_sample_net(client, {"Authorization": f"Bearer {raw}"})
+    net = db.query(Net).filter_by(status="published").first()
+    assert net.source == "netcontrol_online"
+
+
+def test_claim_via_submit_is_unverified_until_admin_acts(client, db):
+    raw = make_api_key(db)
+    headers = {"Authorization": f"Bearer {raw}"}
+    payload = {**SAMPLE_NET, "claims_netcontrol_online": True}
+    sub_id = client.post("/nets/submit", json=payload, headers=headers).json()["submission_id"]
+    client.post(f"/admin/submissions/{sub_id}/approve", json={"reviewer": "KD9XYZ"}, headers=ADMIN_HEADERS)
+
+    net = db.query(Net).filter_by(status="published").first()
+    assert net.netcontrol_online_claimed is True
+    assert net.is_netcontrol_online is False
+
+    # It shows up in the public JSON as not-yet-verified.
+    r = client.get("/nets")
+    assert r.json()[0]["is_netcontrol_online"] is False
+
+
+def test_update_in_place_updates_claim_without_verifying(client, db):
+    raw = make_api_key(db)
+    headers = {"Authorization": f"Bearer {raw}"}
+    publish_sample_net(client, headers)
+
+    updated = {**SAMPLE_NET, "claims_netcontrol_online": True}
+    client.post("/nets/submit", json=updated, headers=headers)
+
+    net = db.query(Net).filter_by(status="published").first()
+    assert net.netcontrol_online_claimed is True
+    assert net.is_netcontrol_online is False
+
+
+def test_netcontrol_online_claims_queue_lists_unverified_only(client, db):
+    raw = make_api_key(db)
+    headers = {"Authorization": f"Bearer {raw}"}
+    payload = {**SAMPLE_NET, "claims_netcontrol_online": True}
+    sub_id = client.post("/nets/submit", json=payload, headers=headers).json()["submission_id"]
+    client.post(f"/admin/submissions/{sub_id}/approve", json={"reviewer": "KD9XYZ"}, headers=ADMIN_HEADERS)
+    net = db.query(Net).filter_by(status="published").first()
+
+    r = client.get("/admin/nets/netcontrol-online-claims", headers=ADMIN_HEADERS)
+    assert r.status_code == 200
+    assert len(r.json()) == 1
+    assert r.json()[0]["id"] == net.id
+
+    # Once verified, it drops out of the queue.
+    client.post(f"/admin/nets/{net.id}/verify-netcontrol-online", headers=ADMIN_HEADERS)
+    r2 = client.get("/admin/nets/netcontrol-online-claims", headers=ADMIN_HEADERS)
+    assert r2.json() == []
+
+
+def test_verify_netcontrol_online_shows_badge(client, db):
+    raw = make_api_key(db)
+    headers = {"Authorization": f"Bearer {raw}"}
+    payload = {**SAMPLE_NET, "claims_netcontrol_online": True}
+    sub_id = client.post("/nets/submit", json=payload, headers=headers).json()["submission_id"]
+    client.post(f"/admin/submissions/{sub_id}/approve", json={"reviewer": "KD9XYZ"}, headers=ADMIN_HEADERS)
+    net = db.query(Net).filter_by(status="published").first()
+
+    r = client.post(f"/admin/nets/{net.id}/verify-netcontrol-online", headers=ADMIN_HEADERS)
+    assert r.status_code == 200
+
+    db.refresh(net)
+    assert net.is_netcontrol_online is True
+
+    r2 = client.get("/nets")
+    assert r2.json()[0]["is_netcontrol_online"] is True
+
+
+def test_dismiss_netcontrol_online_claim_clears_both_flags(client, db):
+    raw = make_api_key(db)
+    headers = {"Authorization": f"Bearer {raw}"}
+    payload = {**SAMPLE_NET, "claims_netcontrol_online": True}
+    sub_id = client.post("/nets/submit", json=payload, headers=headers).json()["submission_id"]
+    client.post(f"/admin/submissions/{sub_id}/approve", json={"reviewer": "KD9XYZ"}, headers=ADMIN_HEADERS)
+    net = db.query(Net).filter_by(status="published").first()
+    client.post(f"/admin/nets/{net.id}/verify-netcontrol-online", headers=ADMIN_HEADERS)
+
+    r = client.post(f"/admin/nets/{net.id}/dismiss-netcontrol-online-claim", headers=ADMIN_HEADERS)
+    assert r.status_code == 200
+
+    db.refresh(net)
+    assert net.netcontrol_online_claimed is False
+    assert net.is_netcontrol_online is False
+
+
+def test_netcontrol_online_admin_endpoints_require_admin_token(client, db):
+    raw = make_api_key(db)
+    publish_sample_net(client, {"Authorization": f"Bearer {raw}"})
+    net = db.query(Net).filter_by(status="published").first()
+
+    assert client.get("/admin/nets/netcontrol-online-claims").status_code == 401
+    assert client.post(f"/admin/nets/{net.id}/verify-netcontrol-online").status_code == 401
+    assert client.post(f"/admin/nets/{net.id}/dismiss-netcontrol-online-claim").status_code == 401

@@ -169,3 +169,67 @@ def test_ui_approve_submission_requires_login(client, db):
 
     db.refresh(sub)
     assert sub.status == "pending"
+
+
+def make_claimed_net(db, name="Claimed Net"):
+    net = Net(
+        name=name,
+        net_type="ham",
+        status="published",
+        source="netcontrol_online",
+        netcontrol_online_claimed=True,
+        is_netcontrol_online=False,
+    )
+    db.add(net)
+    db.commit()
+    db.refresh(net)
+    return net
+
+
+def test_dashboard_lists_netcontrol_online_claims(client, db, admin_user):
+    make_claimed_net(db)
+    login_as_admin(client)
+    r = client.get("/admin")
+    assert r.status_code == 200
+    assert "Claimed Net" in r.text
+    assert "Netcontrol-Online Claims Awaiting Verification" in r.text
+
+
+def test_ui_verify_netcontrol_online(client, db, admin_user):
+    net = make_claimed_net(db)
+    login_as_admin(client)
+    r = client.post(f"/admin/ui/nets/{net.id}/verify-netcontrol-online", follow_redirects=False)
+    assert r.status_code == 303
+
+    db.refresh(net)
+    assert net.is_netcontrol_online is True
+
+
+def test_ui_verify_netcontrol_online_requires_login(client, db):
+    net = make_claimed_net(db)
+    r = client.post(f"/admin/ui/nets/{net.id}/verify-netcontrol-online", follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/admin/login"
+
+    db.refresh(net)
+    assert net.is_netcontrol_online is False
+
+
+def test_ui_dismiss_netcontrol_online_claim(client, db, admin_user):
+    net = make_claimed_net(db)
+    login_as_admin(client)
+    r = client.post(f"/admin/ui/nets/{net.id}/dismiss-netcontrol-online-claim", follow_redirects=False)
+    assert r.status_code == 303
+
+    db.refresh(net)
+    assert net.netcontrol_online_claimed is False
+
+
+def test_ui_dismiss_netcontrol_online_claim_requires_login(client, db):
+    net = make_claimed_net(db)
+    r = client.post(f"/admin/ui/nets/{net.id}/dismiss-netcontrol-online-claim", follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/admin/login"
+
+    db.refresh(net)
+    assert net.netcontrol_online_claimed is True

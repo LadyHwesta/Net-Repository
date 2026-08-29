@@ -44,6 +44,18 @@ MIGRATIONS = [
         "Add last_session_at column to nets (2026-08-20)",
         "ALTER TABLE nets ADD COLUMN IF NOT EXISTS last_session_at TIMESTAMPTZ;",
     ),
+    (
+        "Add netcontrol_online_claimed column to nets (2026-08-26)",
+        "ALTER TABLE nets ADD COLUMN IF NOT EXISTS netcontrol_online_claimed BOOLEAN NOT NULL DEFAULT false;",
+    ),
+    (
+        "Add is_netcontrol_online column to nets (2026-08-26)",
+        "ALTER TABLE nets ADD COLUMN IF NOT EXISTS is_netcontrol_online BOOLEAN NOT NULL DEFAULT false;",
+    ),
+    (
+        "Rename historical source value ham_net_tracker -> netcontrol_online (2026-08-26)",
+        "UPDATE nets SET source = 'netcontrol_online' WHERE source = 'ham_net_tracker';",
+    ),
 ]
 # ---------------------------------------------------------------------------
 

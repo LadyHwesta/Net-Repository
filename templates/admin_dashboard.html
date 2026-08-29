@@ -52,10 +52,12 @@
   }
   .btn-approve { background: var(--accent-2); color: #08312c; }
   .btn-reject, .btn-revoke { background: var(--warn); color: #3a1c00; }
+  .btn-verify { background: var(--nco); color: #fff; }
   .keys-table td, .keys-table th { font-size: 0.85rem; }
   .keys-table form { margin: 0; }
   .pill-active { background: color-mix(in srgb, var(--accent-2) 20%, transparent); color: var(--accent-2); }
   .pill-revoked { background: color-mix(in srgb, var(--muted) 20%, transparent); color: var(--muted); }
+  .claim-note { font-size: 0.8rem; color: var(--nco); font-weight: 600; margin-bottom: 0.5rem; }
 </style>
 {% endblock %}
 {% block content %}
@@ -83,6 +85,7 @@
       {% if sub.source_instance_url %} · from {{ sub.source_instance_url }}{% endif %}
       {% if sub.submitted_by_callsign %} · {{ sub.submitted_by_callsign }}{% endif %}
     </div>
+    {% if net.claims_netcontrol_online %}<div class="claim-note">Claims Netcontrol-Online (unverified — verify after publishing, below)</div>{% endif %}
     {% if net.description %}<div class="request-notes">{{ net.description }}</div>{% endif %}
     <div class="request-actions">
       <form method="post" action="/admin/ui/submissions/{{ sub.id }}/approve">
@@ -99,6 +102,32 @@
 {% else %}
 <div class="empty-state">
   <p>No pending net submissions right now.</p>
+</div>
+{% endif %}
+
+<h2 class="section-title">Netcontrol-Online Claims Awaiting Verification</h2>
+{% if nco_claims %}
+  {% for net in nco_claims %}
+  <div class="request-card">
+    <h3>{{ net.name }}</h3>
+    <div class="request-meta">
+      {{ net.frequency or "—" }}{% if net.band %} · {{ net.band }}{% endif %}
+      {% if net.region or net.state %} · {{ [net.region, net.state] | select | join(", ") }}{% endif %}
+      {% if net.source_instance_url %} · from {{ net.source_instance_url }}{% endif %}
+    </div>
+    <div class="request-actions">
+      <form method="post" action="/admin/ui/nets/{{ net.id }}/verify-netcontrol-online">
+        <button type="submit" class="btn-verify">Verify</button>
+      </form>
+      <form method="post" action="/admin/ui/nets/{{ net.id }}/dismiss-netcontrol-online-claim">
+        <button type="submit" class="btn-reject">Dismiss</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+{% else %}
+<div class="empty-state">
+  <p>No Netcontrol-Online claims awaiting verification.</p>
 </div>
 {% endif %}
 

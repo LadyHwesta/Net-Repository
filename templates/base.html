@@ -36,6 +36,7 @@
       --accent: #2b6cb0;
       --accent-2: #38b2ac;
       --warn: #dd6b20;
+      --nco: #7c5cbf;
       --readout-bg: #0e1a14;
       --readout-fg: #4ade80;
     }
@@ -49,6 +50,7 @@
         --accent: #6ab0f3;
         --accent-2: #4fd1c5;
         --warn: #f0994d;
+        --nco: #a78bfa;
         --readout-bg: #060c09;
         --readout-fg: #4ade80;
       }
@@ -101,6 +103,7 @@
     .pill-ham { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
     .pill-gmrs { background: color-mix(in srgb, var(--accent-2) 20%, transparent); color: var(--accent-2); }
     .pill-ares { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+    .pill-nco { background: color-mix(in srgb, var(--nco) 20%, transparent); color: var(--nco); }
     .pill-day {
       display: inline-block;
       font-size: 0.72rem;
@@ -175,12 +178,13 @@
     <nav>
       <a href="/">Home</a>
       <a href="/nets">Directory</a>
+      <a href="/nets/new">Submit a Net</a>
       <a href="/docs">API docs</a>
     </nav>
   </header>
   <main>
     {% block content %}{% endblock %}
   </main>
-  <footer>73 — built for the ham radio community, companion to Ham Net Tracker.</footer>
+  <footer>73 — built for the ham radio community, companion to Netcontrol-Online.</footer>
 </body>
 </html>
